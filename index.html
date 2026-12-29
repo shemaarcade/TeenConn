@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>teenConn — Express yourself. Find your people.</title>
+    <meta name="description" content="teenConn is a modern social community featuring Daily Drops with music, Face-Off A vs B polls, Reels, Mood of the Day, Live Rooms, Ask Vox AI, and real-time chat." />
+    <meta name="theme-color" content="#090d07" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="teenConn" />
+    <meta name="application-name" content="teenConn" />
+    <meta name="msapplication-TileColor" content="#090d07" />
+    <meta property="og:title" content="teenConn" />
+    <meta property="og:description" content="Express yourself. Find your people. Grow together." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      window.__tcDeferredInstallPrompt = null;
+      window.__tcAppInstalled = false;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__tcDeferredInstallPrompt = e;
+        window.dispatchEvent(new Event('tc-install-available'));
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__tcAppInstalled = true;
+        window.__tcDeferredInstallPrompt = null;
+        try {
+          localStorage.setItem('tc_pwa_installed', '1');
+        } catch (e) {}
+        window.dispatchEvent(new Event('tc-app-installed'));
+      });
+    </script>
+  </head>
+  <body class="bg-[var(--tc-canvas)] text-[var(--tc-ink)] antialiased selection:bg-[var(--tc-accent)]/30">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

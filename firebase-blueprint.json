@@ -1,0 +1,515 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public profile visible to authenticated community members (PII-isolated).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 30, "pattern": "^[a-z0-9_]+$" },
+        "bio": { "type": "string", "maxLength": 300 },
+        "broadLocation": { "type": "string", "maxLength": 60 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "coverUrl": { "type": "string", "maxLength": 600 },
+        "isPrivate": { "type": "boolean" },
+        "isVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "restricted", "suspended"] },
+        "profileTheme": { "type": "string", "maxLength": 40 },
+        "interests": { "type": "array" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "postsCount": { "type": "number" },
+        "vibeScore": { "type": "number" },
+        "vibeCreativity": { "type": "number" },
+        "vibeSocial": { "type": "number" },
+        "vibeConversations": { "type": "number" },
+        "vibeFaceOffs": { "type": "number" },
+        "vibeLive": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "username", "isPrivate", "status", "followersCount", "followingCount", "postsCount", "vibeScore", "createdAt", "updatedAt"]
+    },
+    "PrivateUserInfo": {
+      "title": "PrivateUserInfo",
+      "description": "Private PII and settings strictly readable/writable only by the owner or authorized admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "birthYear": { "type": "number" },
+        "groupInvitePolicy": { "type": "string", "enum": ["everyone", "following", "nobody"] },
+        "messagePolicy": { "type": "string", "enum": ["everyone", "following", "nobody"] },
+        "showVibeScore": { "type": "boolean" },
+        "cookieConsent": { "type": "object" },
+        "notificationPrefs": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Role assignment document for RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "moderator", "support"] },
+        "assignedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Community feed post (text, photo, video, reel, repost).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 600 },
+        "kind": { "type": "string", "enum": ["post", "reel", "repost"] },
+        "content": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 600 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "coverUrl": { "type": "string", "maxLength": 600 },
+        "filterPreset": { "type": "string", "maxLength": 40 },
+        "audioTrack": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "visibility": { "type": "string", "enum": ["public", "followers", "private"] },
+        "status": { "type": "string", "enum": ["active", "hidden", "removed"] },
+        "allowDownload": { "type": "boolean" },
+        "originalPostId": { "type": "string", "maxLength": 128 },
+        "originalAuthorUsername": { "type": "string", "maxLength": 30 },
+        "communityId": { "type": "string", "maxLength": 128 },
+        "challengeId": { "type": "string", "maxLength": 128 },
+        "mentions": { "type": "array" },
+        "tags": { "type": "array" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "repostsCount": { "type": "number" },
+        "savesCount": { "type": "number" },
+        "scheduledFor": { "type": "string", "maxLength": 40 },
+        "moderationReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "kind", "content", "mediaType", "category", "visibility", "status", "likesCount", "commentsCount", "repostsCount", "savesCount", "createdAt", "updatedAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comment or reply on a post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 600 },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "status": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "authorName", "authorUsername", "content", "status", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "24-hour ephemeral story with private archive support.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 600 },
+        "mediaUrl": { "type": "string", "maxLength": 600 },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video"] },
+        "caption": { "type": "string", "maxLength": 400 },
+        "gradient": { "type": "string", "maxLength": 80 },
+        "sticker": { "type": "string", "maxLength": 40 },
+        "musicLabel": { "type": "string", "maxLength": 120 },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "status": { "type": "string", "enum": ["active", "archived", "removed"] },
+        "reactionsCount": { "type": "number" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "mediaType", "visibility", "status", "reactionsCount", "expiresAt", "createdAt"]
+    },
+    "MoodPost": {
+      "title": "MoodPost",
+      "description": "Interactive 24-hour Mood of the Day card.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 600 },
+        "moodLabel": { "type": "string", "maxLength": 60 },
+        "caption": { "type": "string", "maxLength": 280 },
+        "gradient": { "type": "string", "maxLength": 80 },
+        "fontStyle": { "type": "string", "maxLength": 40 },
+        "sticker": { "type": "string", "maxLength": 40 },
+        "musicLabel": { "type": "string", "maxLength": 120 },
+        "mediaUrl": { "type": "string", "maxLength": 600 },
+        "visibility": { "type": "string", "enum": ["public", "followers", "private"] },
+        "reactionsCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "archived", "removed"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "moodLabel", "gradient", "visibility", "reactionsCount", "status", "expiresAt", "createdAt"]
+    },
+    "FaceOff": {
+      "title": "FaceOff",
+      "description": "Signature Classic (A vs B) or Multi-option voting debate with locked options.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "authorUsername": { "type": "string", "maxLength": 30 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 600 },
+        "kind": { "type": "string", "enum": ["classic", "multi"] },
+        "question": { "type": "string", "minLength": 5, "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 40 },
+        "audience": { "type": "string", "enum": ["public", "followers"] },
+        "options": { "type": "array" },
+        "voteCounts": { "type": "object" },
+        "totalVotes": { "type": "number" },
+        "isDaily": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["open", "closed", "removed"] },
+        "endsAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorUsername", "kind", "question", "category", "audience", "options", "voteCounts", "totalVotes", "status", "endsAt", "createdAt"]
+    },
+    "FaceOffVote": {
+      "title": "FaceOffVote",
+      "description": "Single vote document keyed by voter UID to strictly prevent duplicate votes.",
+      "type": "object",
+      "properties": {
+        "voterId": { "type": "string", "maxLength": 128 },
+        "optionId": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["voterId", "optionId", "createdAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Real-time community live experience room.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 60 },
+        "hostUsername": { "type": "string", "maxLength": 30 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 400 },
+        "sessionType": { "type": "string", "enum": ["music", "listening", "audio", "video", "watch", "fashion", "creative"] },
+        "status": { "type": "string", "enum": ["live", "scheduled", "ended"] },
+        "scheduledFor": { "type": "string", "maxLength": 40 },
+        "participantsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "hostName", "hostUsername", "title", "sessionType", "status", "participantsCount", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct or group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "isGroup": { "type": "boolean" },
+        "title": { "type": "string", "maxLength": 80 },
+        "photoUrl": { "type": "string", "maxLength": 600 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "memberIds": { "type": "array" },
+        "adminIds": { "type": "array" },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["isGroup", "creatorId", "memberIds", "adminIds", "createdAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 600 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video", "voice", "shared_post"] },
+        "replyToId": { "type": "string", "maxLength": 128 },
+        "reactions": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "senderId", "senderName", "text", "mediaType", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User notification item.",
+      "type": "object",
+      "properties": {
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 60 },
+        "type": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 240 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientId", "actorId", "actorName", "type", "message", "isRead", "createdAt"]
+    },
+    "Community": {
+      "title": "Community",
+      "description": "Interest-based TeenConnect community.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "maxLength": 40 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "isPrivate": { "type": "boolean" },
+        "membersCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "creatorId", "isPrivate", "membersCount", "createdAt"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "Daily, weekly, or community creative challenge.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 40 },
+        "cadence": { "type": "string", "enum": ["daily", "weekly", "community"] },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "entriesCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "ended"] },
+        "endsAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "cadence", "creatorId", "entriesCount", "status", "endsAt", "createdAt"]
+    },
+    "CommunityEvent": {
+      "title": "CommunityEvent",
+      "description": "Calendar event for TeenConnect activities.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 40 },
+        "startsAt": { "type": "string", "maxLength": 40 },
+        "hostName": { "type": "string", "maxLength": 60 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["scheduled", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "startsAt", "creatorId", "status", "createdAt"]
+    },
+    "Memory": {
+      "title": "Memory",
+      "description": "Private personal memory collection item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 500 },
+        "collection": { "type": "string", "maxLength": 60 },
+        "mediaUrl": { "type": "string", "maxLength": 600 },
+        "momentDate": { "type": "string", "maxLength": 40 },
+        "isPrivate": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "collection", "isPrivate", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Content or user safety report reviewed by moderators.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["post", "reel", "story", "faceoff", "user", "comment", "live"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global dynamic appearance, navigation, announcements, and feature flags managed by admins.",
+      "type": "object",
+      "properties": {
+        "appName": { "type": "string", "maxLength": 40 },
+        "tagline": { "type": "string", "maxLength": 120 },
+        "primaryColor": { "type": "string", "maxLength": 20 },
+        "secondaryColor": { "type": "string", "maxLength": 20 },
+        "radiusPreset": { "type": "string", "enum": ["crisp", "balanced", "soft"] },
+        "fontPreset": { "type": "string", "enum": ["bricolage", "jakarta", "manrope"] },
+        "maintenanceMode": { "type": "boolean" },
+        "announcementBanner": { "type": "string", "maxLength": 280 },
+        "cookieNoticeText": { "type": "string", "maxLength": 400 },
+        "hiddenModules": { "type": "array" },
+        "moduleLabels": { "type": "object" },
+        "vibeRules": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["appName", "tagline", "primaryColor", "maintenanceMode", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative moderation and configuration audit entry.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 200 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "action", "targetType", "createdAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Published platform updates and release notes.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "category": { "type": "string", "enum": ["update", "maintenance", "feature", "community"] },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "category", "authorId", "createdAt"]
+    },
+    "FeatureModule": {
+      "title": "FeatureModule",
+      "description": "Registered dynamic feature module configuration.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 240 },
+        "enabled": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "enabled", "sortOrder", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public user profiles (PII-isolated)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserInfo" },
+      "description": "Private PII, privacy settings, cookie consents, and notifications preferences."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/Memory" },
+      "description": "Private user memory collections."
+    },
+    "/users/{userId}/bookmarks/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Private saved posts and reels."
+    },
+    "/users/{userId}/aiThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Private Ask Vox conversation history."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Admin/Moderator/Support role assignments."
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Follow relationships keyed by followerId_targetId."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Community feed posts, reels, and reposts."
+    },
+    "/posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/FaceOffVote" },
+      "description": "Per-user post likes."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments and replies on a post."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "24-hour stories and archived stories."
+    },
+    "/moods/{moodId}": {
+      "schema": { "$ref": "#/entities/MoodPost" },
+      "description": "24-hour Mood of the Day cards."
+    },
+    "/faceoffs/{faceoffId}": {
+      "schema": { "$ref": "#/entities/FaceOff" },
+      "description": "Classic and Multi Face-Off polls."
+    },
+    "/faceoffs/{faceoffId}/votes/{voterId}": {
+      "schema": { "$ref": "#/entities/FaceOffVote" },
+      "description": "Single vote record per user per Face-Off."
+    },
+    "/liveSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/LiveSession" },
+      "description": "Live experiences rooms."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct and group messaging conversations."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages inside a conversation."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User notifications."
+    },
+    "/communities/{communityId}": {
+      "schema": { "$ref": "#/entities/Community" },
+      "description": "Public and private interest communities."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/Challenge" },
+      "description": "Community challenges."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/CommunityEvent" },
+      "description": "Community calendar events."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/Report" },
+      "description": "Safety reports for moderation."
+    },
+    "/platformSettings/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global dynamic appearance, navigation, and settings."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Published platform updates and release notes."
+    },
+    "/featureModules/{moduleId}": {
+      "schema": { "$ref": "#/entities/FeatureModule" },
+      "description": "Registered dynamic feature modules."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative audit trail."
+    }
+  }
+}

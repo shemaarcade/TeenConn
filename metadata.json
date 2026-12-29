@@ -1,0 +1,6 @@
+{
+  "name": "TeenConnect",
+  "description": "Express yourself. Find your people. Grow together. A modern social community for teens and young creators featuring Face-Off voting, Mood of the Day, Reels, Stories, Live Experiences, Vibe Score, Communities, Ask Vox AI assistant, and an Admin Control Centre.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

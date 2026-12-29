@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="teenConn TC Logo">
+  <defs>
+    <linearGradient id="tcLimeBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#bef264" />
+      <stop offset="55%" stop-color="#a3e635" />
+      <stop offset="100%" stop-color="#84cc16" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#tcLimeBg)" />
+  <rect x="18" y="18" width="476" height="476" rx="102" fill="none" stroke="#090d07" stroke-opacity="0.14" stroke-width="6" />
+  <!-- Geometric bold "T" -->
+  <path d="M98 158h154v52h-50v152h-54V210H98z" fill="#090d07" />
+  <!-- Geometric bold "C" -->
+  <path d="M412 206l-36 36c-12-18-29-28-50-28-36 0-60 25-60 62s24 62 60 62c22 0 40-10 52-29l36 35c-21 29-52 46-90 46-66 0-112-47-112-114s46-114 112-114c37 0 68 16 88 44z" fill="#090d07" />
+  <!-- Signature neon accent dot -->
+  <circle cx="412" cy="148" r="18" fill="#090d07" />
+</svg>

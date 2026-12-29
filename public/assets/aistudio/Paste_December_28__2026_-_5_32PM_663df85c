@@ -1,0 +1,1665 @@
+# MASTER PROMPT: BUILD TEENCONNECT
+
+## 1. PROJECT OVERVIEW
+
+Act as a senior full-stack developer, software architect, UI/UX designer, database engineer, cybersecurity specialist and product designer.
+
+Build a complete, modern, scalable, responsive and fully functional social networking platform called **TeenConnect**.
+
+Tagline:
+
+"Express yourself. Find your people. Grow together."
+
+TeenConnect is a new-generation social community designed primarily for teenagers and young people.
+
+Its purpose is to bring people together through entertainment, creativity, self-expression, friendships, discovery, communication, learning and real social interactions.
+
+TeenConnect must have its own identity. Do not simply copy Instagram, TikTok, Snapchat, Facebook or X.
+
+Create an original social experience with distinctive features, an attractive interface, meaningful interactions and an expandable architecture.
+
+The application must be:
+
+- Fully functional.
+- Connected to a real backend.
+- Secure and privacy-conscious.
+- Fast and lightweight.
+- Mobile-first and responsive.
+- Scalable.
+- Accessible.
+- Easy to maintain.
+- Expandable through future updates.
+
+Do not create only a static prototype.
+
+Implement real authentication, database operations, file uploads, messaging, navigation, notifications, content management and administrative functionality.
+
+Do not pretend that unconfigured integrations are operational.
+
+---
+
+# 2. BRAND IDENTITY AND DESIGN SYSTEM
+
+Create an original and recognizable TeenConnect brand identity.
+
+Design requirements:
+
+- Premium and modern interface.
+- Youthful but mature appearance.
+- Beautiful typography.
+- Elegant layouts.
+- Consistent icons.
+- Rounded cards and attractive buttons.
+- Smooth and lightweight animations.
+- High-quality image and video presentation.
+- Clear navigation.
+- Beautiful empty states.
+- Loading indicators and skeleton screens.
+- Light and dark themes.
+- Responsive layouts.
+- Accessible components.
+- Consistent spacing and visual hierarchy.
+
+IMPORTANT:
+
+Do not specify or hardcode a mandatory colour palette.
+
+Choose an attractive and harmonious design direction that suits the TeenConnect brand.
+
+The appearance must be configurable through the administrative dashboard.
+
+Allow authorized administrators to customize:
+
+- Primary and secondary colours.
+- Backgrounds.
+- Typography.
+- Themes.
+- Buttons.
+- Cards.
+- Navigation appearance.
+- Icons.
+- Banners.
+- Logos.
+- Brand presentation.
+- Light and dark modes.
+
+Create a recognizable TeenConnect logo and application icon.
+
+Ensure that the platform remains visually consistent even when administrators update its appearance.
+
+---
+
+# 3. APPLICATION NAVIGATION
+
+Create the following main sections:
+
+1. Home.
+2. What's Trending?
+3. Face-Off.
+4. Create.
+5. Live Experiences.
+6. Messages.
+7. Notifications.
+8. Profile.
+9. Reels.
+10. Communities.
+11. Challenges.
+12. Memories.
+13. Creator Studio.
+14. Ask Vox.
+
+Additional sections can be introduced through the administrative module management system.
+
+Desktop:
+
+- Use an elegant sidebar or suitable navigation layout.
+- Provide accessible navigation.
+- Support expandable navigation sections.
+
+Mobile:
+
+- Use a compact bottom navigation bar.
+- Make controls touch-friendly.
+- Avoid overcrowding.
+- Provide access to additional sections through a navigation menu.
+
+All navigation must work correctly.
+
+Administrators should be able to configure supported navigation items, rename sections, reorder them, hide them or introduce additional registered modules.
+
+---
+
+# 4. AUTHENTICATION AND USER ACCOUNTS
+
+Implement a complete authentication system.
+
+Required functionality:
+
+- Sign up.
+- Log in.
+- Log out.
+- Forgot password.
+- Password reset.
+- Email verification.
+- Secure authentication.
+- Secure session management.
+- Unique username validation.
+- Profile editing.
+- Account settings.
+- Account recovery.
+- Account deletion.
+- Device and session management.
+
+Registration information:
+
+- Display name.
+- Username.
+- Email.
+- Password.
+- Date of birth.
+- Optional profile picture.
+
+Apply age-appropriate registration rules.
+
+Protect underage users' information.
+
+Never expose passwords, private information or authentication tokens.
+
+---
+
+# 5. HOME — PERSONALIZED COMMUNITY DASHBOARD
+
+Create a personalized home dashboard.
+
+Include:
+
+- Stories.
+- Posts feed.
+- Reels previews.
+- Suggested accounts.
+- Recent activity.
+- Recommended content.
+- Friends' updates.
+- Trending topics.
+- Notifications.
+- Community updates.
+- Daily challenges.
+
+Users should be able to:
+
+- Create text posts.
+- Upload photos.
+- Upload videos.
+- Like and react.
+- Comment.
+- Reply to comments.
+- Share posts.
+- Repost content.
+- Mention users using @username.
+- Bookmark posts.
+- Report inappropriate content.
+- Delete their own posts.
+- Edit eligible posts.
+- Control post visibility.
+
+Provide chronological and personalized feed options.
+
+Use pagination or infinite scrolling.
+
+---
+
+# 6. WHAT'S TRENDING?
+
+Create a dedicated discovery section.
+
+Include:
+
+- Trending music.
+- Fashion and outfits.
+- Entertainment.
+- Funny videos and memes.
+- Viral conversations.
+- Popular topics.
+- Trending creators.
+- Trending content from different countries.
+- Popular community discussions.
+
+Users should discover new creators, interests and content.
+
+Trending content must be based on genuine activity and moderation.
+
+Never fabricate popularity or engagement.
+
+---
+
+# 7. MOOD OF THE DAY
+
+Create an interactive Mood of the Day feature.
+
+Users should express their moods using:
+
+- Photos.
+- Short videos.
+- Music or permitted sounds.
+- Customizable mood cards.
+- Captions.
+- Gradients.
+- Filters.
+- Fonts.
+- Stickers.
+
+Example moods:
+
+- Main character energy.
+- Just vibing.
+- Feeling myself.
+- Missing someone.
+- Good vibes only.
+- No words today.
+
+Users should be able to:
+
+- Publish moods.
+- React to friends' moods.
+- Comment when permitted.
+- Share moods.
+- Control visibility.
+- Save private memories.
+
+Published moods should expire after 24 hours by default.
+
+Provide private mood archives.
+
+Use only authorized or appropriately licensed music and audio.
+
+---
+
+# 8. FACE-OFF — SIGNATURE FEATURE
+
+Face-Off must have its own dedicated page.
+
+Support:
+
+A. Classic Face-Off: Two options, A versus B.
+
+B. Multi-Face-Off: Multiple options, including A, B, C, D and more.
+
+Categories:
+
+- Fashion.
+- Music.
+- Lifestyle.
+- Creativity.
+- Sports.
+- Entertainment.
+- Food.
+- Technology.
+- Other interests.
+
+Users should be able to:
+
+1. Choose a Face-Off type.
+2. Write a question.
+3. Select a category.
+4. Add photos, videos or text options.
+5. Set voting duration.
+6. Select audience.
+7. Preview.
+8. Publish.
+
+Face-Off page sections:
+
+- Discover.
+- Following.
+- Trending.
+- My Face-Offs.
+- Challenges.
+- Daily Face-Off.
+
+Voting requirements:
+
+- One valid vote per user per Face-Off.
+- Prevent duplicate votes.
+- Display voting percentages.
+- Display total votes.
+- Show winners after voting closes.
+- Allow result sharing.
+- Support reporting.
+- Support optional discussions.
+
+Do not allow options to change after voting begins.
+
+Prevent humiliating comparisons, harassment, body-ranking competitions and popularity attacks.
+
+---
+
+# 9. LIVE EXPERIENCES
+
+Create a real-time community interaction section.
+
+Support:
+
+- Live music sessions.
+- Listening parties.
+- Audio conversations.
+- Video hangouts.
+- Watch Together sessions for permitted content.
+- Fashion showcases.
+- Creative sessions.
+- Interactive entertainment.
+
+Users should be able to:
+
+- Discover live sessions.
+- Join sessions.
+- Host sessions when eligible.
+- Participate through audio and video.
+- React and communicate.
+- Leave sessions.
+- Report inappropriate activity.
+
+Use appropriate real-time communication technology.
+
+Implement participant permissions, moderation and safety controls.
+
+Never automatically record private calls or sessions.
+
+Do not generate fake attendees or fake comments.
+
+---
+
+# 10. ASK VOX — AI ASSISTANT
+
+Create a dedicated AI assistant called Ask Vox.
+
+Tagline:
+
+"Ask anything. Discover more."
+
+Ask Vox should support:
+
+- Everyday questions.
+- Educational explanations.
+- Difficult topic explanations.
+- Caption generation.
+- Creative ideas.
+- Music recommendations.
+- Fashion inspiration.
+- Content suggestions.
+- Conversation starters.
+- Language translation.
+- Study assistance.
+- Helpful guidance.
+
+Interface:
+
+- Chat interface.
+- Conversation history.
+- Text input.
+- Send button.
+- Suggested questions.
+- Clear conversation option.
+- Loading indicators.
+- Error handling.
+
+Use Google Gemini or another suitable AI provider.
+
+All AI requests must go through secure backend functions.
+
+Never expose API keys in frontend code.
+
+Clearly identify Ask Vox as artificial intelligence.
+
+Provide age-appropriate responses and protect user conversations.
+
+Allow users to manage their conversation history.
+
+---
+
+# 11. REELS — SHORT VIDEO EXPERIENCE
+
+Create a dedicated short-video experience.
+
+Users should be able to:
+
+- Upload short videos.
+- Watch videos vertically.
+- Like.
+- Comment.
+- Share.
+- Repost.
+- Mention users.
+- Save videos.
+- Follow creators.
+- Discover creators.
+- Control video privacy.
+
+Basic editing functionality:
+
+- Trim videos.
+- Add captions.
+- Add permitted music.
+- Add text overlays.
+- Apply filters.
+- Select cover images.
+
+Optimize video loading and playback.
+
+Provide thumbnails and adaptive playback where supported.
+
+Do not reuse protected media without permission.
+
+---
+
+# 12. STORIES
+
+Create a Stories feature.
+
+Users should be able to:
+
+- Upload photos.
+- Upload short videos.
+- Add text.
+- Add stickers.
+- Add permitted music.
+- Mention other users.
+- View friends' stories.
+- React.
+- Reply.
+- Share eligible content.
+- Delete stories.
+- Control story visibility.
+
+Stories expire after 24 hours by default.
+
+Provide private Story Archive functionality.
+
+---
+
+# 13. SOCIAL SHARING SYSTEM
+
+Implement:
+
+- Downloads where creators permit them.
+- Reposts.
+- Re-stories.
+- Mentions.
+- Content sharing.
+- Profile sharing.
+
+Always preserve original creator attribution.
+
+Respect account privacy and content permissions.
+
+Prevent unauthorized downloads and redistribution of protected content.
+
+---
+
+# 14. VIBE SCORE
+
+Create a unique engagement metric called Vibe Score.
+
+Vibe Score represents genuine participation in TeenConnect.
+
+Eligible activities may include:
+
+- Creating posts.
+- Publishing reels.
+- Sharing creative content.
+- Meaningful social interactions.
+- Participating in conversations.
+- Face-Off participation.
+- Joining Live Experiences.
+- Sharing interests.
+- Community contributions.
+
+Requirements:
+
+- Server-side calculations.
+- Protection against fake activity.
+- Spam prevention.
+- Score history.
+- Weekly Vibe Reports.
+- Adjustable scoring rules.
+- Protection against manipulation.
+
+Display Vibe Score on profiles subject to privacy settings.
+
+Include separate statistics for:
+
+- Creativity.
+- Social connections.
+- Conversations.
+- Face-Off participation.
+- Live Experiences.
+
+Do not create levels or XP systems.
+
+Do not present Vibe Score as a measurement of human worth or popularity.
+
+Administrators should be able to configure scoring rules through secure settings.
+
+---
+
+# 15. PERSONAL PROFILES
+
+Create an original profile experience.
+
+Include:
+
+- Profile picture.
+- Optional cover image.
+- Display name.
+- Username.
+- Bio.
+- Optional broad location.
+- Vibe Score.
+- Followers count.
+- Following count.
+- Posts count.
+- Edit Profile.
+- Share Profile.
+- Account settings.
+
+Support:
+
+- Public accounts.
+- Private accounts.
+- Follow.
+- Unfollow.
+- Follow back.
+- Follow requests.
+- Follow approval.
+- Followers list.
+- Following list.
+- Mutual connections.
+- Follow notifications.
+
+Profile content sections:
+
+1. Posts.
+2. Reels.
+3. Reposts.
+4. Saved content.
+5. Story Archive.
+6. Tagged posts.
+7. Featured Moments.
+
+Saved content must remain private by default.
+
+Allow users to customize:
+
+- Profile themes.
+- Backgrounds.
+- Favourite interests.
+- Personal descriptions.
+- Featured posts.
+- Featured reels.
+- Favourite memories.
+
+Allow content editing, archiving, hiding and deletion.
+
+---
+
+# 16. MESSAGES AND GROUP CHATS
+
+Create a complete real-time messaging system.
+
+Individual messaging:
+
+- Text messages.
+- Photos.
+- Videos.
+- Voice messages.
+- Shared posts.
+- Shared reels.
+- Shared profiles.
+- Message reactions.
+- Replies.
+- Message management.
+
+Group conversations:
+
+- Create groups.
+- Set group names.
+- Upload group pictures.
+- Invite people.
+- Add members through invitations.
+- Send messages.
+- Share media.
+- React to messages.
+- View members.
+- Leave groups.
+
+Group administration:
+
+- Group creator becomes initial admin.
+- Promote admins.
+- Remove members.
+- Manage group information.
+- Manage invitations.
+
+Other members may invite people, but admin approval and the invited person's acceptance are required before they join.
+
+Users should control who can invite them into groups.
+
+Provide group reporting, blocking and moderation controls.
+
+---
+
+# 17. NOTIFICATIONS
+
+Implement notifications for:
+
+- New followers.
+- Follow requests.
+- Follow-backs.
+- Likes.
+- Reactions.
+- Comments.
+- Replies.
+- Mentions.
+- Reposts.
+- Story interactions.
+- Messages.
+- Group invitations.
+- Face-Off votes.
+- Results.
+- Challenges.
+- Live Experiences.
+- Community activities.
+
+Allow users to manage notification preferences.
+
+Avoid repetitive or unnecessary notifications.
+
+---
+
+# 18. SEARCH AND DISCOVERY
+
+Create global search.
+
+Users can search:
+
+- People.
+- Usernames.
+- Posts.
+- Reels.
+- Face-Offs.
+- Trending topics.
+- Music interests.
+- Communities.
+- Categories.
+
+Include:
+
+- Recent searches.
+- Search suggestions.
+- Filters.
+- Trending searches.
+- Search history management.
+
+Respect private-account permissions.
+
+---
+
+# 19. COMMUNITIES
+
+Introduce TeenConnect Communities.
+
+Users should be able to:
+
+- Discover communities.
+- Create communities.
+- Join and leave communities.
+- Follow updates.
+- Share posts.
+- Participate in discussions.
+- Create events.
+- Participate in challenges.
+- Discover communities based on interests.
+
+Support public and private communities.
+
+Community administrators should manage membership, invitations and moderation.
+
+---
+
+# 20. CHALLENGES
+
+Create a dedicated challenges section.
+
+Include:
+
+- Daily creative challenges.
+- Weekly challenges.
+- Photography challenges.
+- Fashion challenges.
+- Music challenges.
+- Learning challenges.
+- Art challenges.
+- Video challenges.
+- Community challenges.
+
+Users can participate, submit entries and interact with other participants.
+
+Administrators can create, edit, schedule and end challenges.
+
+Prevent dangerous activities, harassment and harmful competitions.
+
+---
+
+# 21. MEMORIES AND PERSONAL MOMENTS
+
+Create a personal Memories feature.
+
+Users can:
+
+- Save favourite posts.
+- Save selected stories.
+- Create collections.
+- Organize memories.
+- Add descriptions.
+- Create personal timelines.
+- Revisit previous experiences.
+- Control sharing permissions.
+
+Private memories must only be accessible to their owners unless explicitly shared.
+
+---
+
+# 22. CREATOR STUDIO
+
+Create a dedicated Creator Studio.
+
+Include:
+
+- Content performance analytics.
+- Post insights.
+- Reel insights.
+- Story insights.
+- Audience engagement summaries.
+- Content scheduling.
+- Draft management.
+- Publishing history.
+- Content organization.
+
+Keep creator analytics privacy-conscious.
+
+---
+
+# 23. COMMUNITY CALENDAR
+
+Create an interactive community calendar.
+
+Include:
+
+- Upcoming events.
+- Scheduled Live Experiences.
+- Music sessions.
+- Creative competitions.
+- Community challenges.
+- Educational events.
+- Special TeenConnect activities.
+
+Users can save events and receive reminders.
+
+Administrators can create, edit, publish, schedule and cancel events.
+
+---
+
+# 24. SMART DISCOVERY AND PERSONALIZATION
+
+Create a recommendation engine.
+
+Recommendations may consider:
+
+- Followed accounts.
+- User-selected interests.
+- Interactions.
+- Content categories.
+- Communities.
+- Popular discussions.
+- Language preferences.
+- Discovery settings.
+
+Allow users to:
+
+- Refresh recommendations.
+- Hide unwanted content.
+- Manage interests.
+- Reset personalization.
+- Control recommendation settings.
+- Browse chronologically.
+
+Avoid manipulative engagement systems and sensitive personal profiling.
+
+---
+
+# 25. ADVANCED ADMIN CONTROL CENTRE
+
+Create a powerful and comprehensive Admin Control Centre.
+
+This must be one of the most important parts of TeenConnect.
+
+The authorized Super Admin should have comprehensive control over the platform's supported settings, content, users, modules, appearance, analytics and administration.
+
+The dashboard should be modular, expandable and easy to operate.
+
+## 25.1 Complete Application Control
+
+Authorized administrators should be able to:
+
+- Enable and disable features.
+- Add new application sections.
+- Update existing sections.
+- Remove or temporarily suspend sections.
+- Rename sections.
+- Rearrange navigation.
+- Create content categories.
+- Edit categories.
+- Manage homepage layouts.
+- Configure feature visibility.
+- Manage application settings.
+- Update supported application configurations.
+- Configure maintenance mode.
+- Publish announcements.
+- Schedule updates.
+- Manage feature releases.
+- Manage branding.
+- Customize themes.
+- Manage banners.
+- Configure application-wide settings.
+
+Support dynamic feature flags.
+
+Configuration changes should be reflected across the application without requiring users to reinstall it.
+
+Major code changes must still go through secure development, validation, testing and deployment.
+
+## 25.2 Complete Content Management
+
+Authorized administrators and moderators should be able to:
+
+- View posts.
+- Remove inappropriate posts.
+- Delete policy-violating posts.
+- Temporarily hide posts.
+- Restore eligible removed posts.
+- Review reels.
+- Remove inappropriate reels.
+- Temporarily restrict reels.
+- Review stories.
+- Remove inappropriate stories.
+- Review comments.
+- Remove harmful comments.
+- Review replies.
+- Manage reported content.
+- Restrict content visibility.
+- Review Face-Off reports.
+- Review community content.
+- Moderate group conversations where legally and technically appropriate.
+- Review moderation history.
+- Provide moderation reasons.
+
+Content moderation actions must be logged.
+
+Users should receive appropriate explanations when content is removed or restricted.
+
+Provide an appeal mechanism.
+
+Protect private conversations and restrict access to private content according to documented permissions and applicable laws.
+
+## 25.3 User Management
+
+Administrators should be able to:
+
+- Search users.
+- View permitted profile information.
+- Review account status.
+- Review registration dates.
+- Suspend accounts.
+- Temporarily restrict accounts.
+- Reactivate accounts.
+- Process deletion requests.
+- Review reported accounts.
+- Manage verified accounts.
+- Assign moderator roles.
+- Assign administrative roles.
+- Change permissions.
+- Review account moderation history.
+
+## 25.4 Advanced Analytics
+
+Build a comprehensive platform analytics dashboard.
+
+User analytics:
+
+- Total registered users.
+- New registrations.
+- Daily active users.
+- Weekly active users.
+- Monthly active users.
+- Returning users.
+- User retention.
+- Suspended accounts.
+- Deleted accounts.
+- Public versus private accounts.
+- Aggregated geographic distribution.
+
+Engagement analytics:
+
+- Total posts.
+- Total reels.
+- Total stories.
+- Total comments.
+- Total reactions.
+- Total reposts.
+- Total shares.
+- Total Face-Off votes.
+- Total messages.
+- Group conversations.
+- Live participation.
+- Ask Vox usage.
+- Feature usage.
+
+Interaction analytics:
+
+- Most visited sections.
+- Most used features.
+- Least used features.
+- General navigation patterns.
+- Content engagement trends.
+- Feature adoption.
+- User retention patterns.
+- Common points of abandonment.
+
+Performance analytics:
+
+- Application loading speed.
+- API response times.
+- Database performance.
+- Server errors.
+- Failed uploads.
+- Storage consumption.
+- Network performance.
+- Application availability.
+- Realtime connection health.
+
+Provide:
+
+- Interactive charts.
+- Date filters.
+- Comparison periods.
+- Downloadable reports.
+- Historical trends.
+- Dashboard summaries.
+
+Administrators should be able to understand how the application is performing and how users interact with its features.
+
+Use privacy-preserving analytics and appropriate access controls.
+
+Never expose passwords, authentication tokens, private messages or unnecessary personal data through analytics.
+
+## 25.5 Administrative Monitoring
+
+Provide an administrative activity centre.
+
+Display alerts for:
+
+- Unusual registration activity.
+- Suspicious logins.
+- Increased content reports.
+- Spam attacks.
+- Failed uploads.
+- Server problems.
+- Database issues.
+- Performance degradation.
+- Security incidents.
+
+Include an administrative activity timeline.
+
+## 25.6 Administrative Roles
+
+Create:
+
+1. Super Admin.
+2. Admin.
+3. Moderator.
+4. Support Staff.
+
+Super Admin:
+
+- Controls critical platform settings.
+- Manages administrator permissions.
+- Manages platform-wide configuration.
+- Oversees the application.
+
+Admin:
+
+- Manages assigned platform areas.
+- Manages users and content according to permissions.
+- Reviews analytics.
+
+Moderator:
+
+- Reviews reports.
+- Moderates inappropriate content.
+- Handles assigned safety tasks.
+
+Support Staff:
+
+- Helps users with account and platform issues.
+- Has restricted access to sensitive information.
+
+Implement role-based access control.
+
+Require additional authentication for sensitive operations.
+
+Maintain administrative audit logs.
+
+---
+
+# 26. COOKIE MANAGEMENT
+
+Implement a complete cookie and consent management system.
+
+Support:
+
+- Essential cookies.
+- Authentication cookies.
+- Security cookies.
+- Functional preference cookies.
+- Analytics cookies.
+- Optional personalization cookies.
+
+Essential cookies required for authentication, security and core functionality may operate automatically where legally permitted.
+
+Non-essential cookies must follow applicable consent requirements.
+
+Create a cookie notice that allows users to:
+
+- Accept optional cookies.
+- Reject optional cookies.
+- Customize preferences.
+- Review cookie information.
+- Change their choices later.
+
+Do not automatically treat all optional cookies as accepted.
+
+## Admin Cookie Management
+
+Administrators should be able to:
+
+- Manage cookie categories.
+- Edit cookie descriptions.
+- Configure retention periods.
+- Update cookie notices.
+- Configure consent options.
+- Review aggregated consent statistics.
+- Update cookie policies.
+- Manage cookie-related security settings.
+
+Administrators cannot bypass legally required user consent.
+
+---
+
+# 27. SESSION MANAGEMENT
+
+Create a secure session management system.
+
+Users should be able to:
+
+- View active sessions.
+- View signed-in devices.
+- Log out individual devices.
+- Log out all devices.
+- Receive suspicious login alerts.
+- Manage remembered devices.
+- Recover account access.
+
+Administrators should be able to:
+
+- Configure session expiration.
+- Configure inactivity timeouts.
+- Configure authentication policies.
+- Revoke compromised sessions.
+- Review suspicious session activity.
+- Manage platform-wide security settings.
+
+Use secure cookies, suitable session expiration and protection against session hijacking.
+
+Never expose authentication tokens in dashboards.
+
+---
+
+# 28. PLATFORM UPDATES AND ANNOUNCEMENTS
+
+Create a platform update management system.
+
+Administrators should be able to:
+
+- Publish announcements.
+- Create update notifications.
+- Schedule announcements.
+- Publish feature introductions.
+- Inform users about maintenance.
+- Publish release notes.
+- Manage update banners.
+- Send targeted announcements to permitted user groups.
+- Review announcement engagement.
+
+Users should have access to relevant application update information.
+
+---
+
+# 29. FUTURE MODULE MANAGEMENT
+
+TeenConnect must support future expansion.
+
+Create a modular architecture.
+
+Administrators should be able to manage registered modules.
+
+Allow administrators to:
+
+- Register additional modules.
+- Configure module names.
+- Configure descriptions.
+- Assign icons.
+- Configure navigation placement.
+- Set visibility.
+- Configure permissions.
+- Enable modules.
+- Disable modules.
+- Update module settings.
+- Publish validated modules.
+
+Allow the application to grow without requiring a complete redesign.
+
+Important: Administrators may configure registered functionality through the dashboard. Introducing entirely new executable code requires secure development, validation and deployment.
+
+---
+
+# 30. DATABASE ARCHITECTURE
+
+Use a properly normalized database.
+
+Recommended tables:
+
+- profiles
+- follows
+- follow_requests
+- posts
+- post_media
+- reels
+- stories
+- story_views
+- mood_posts
+- comments
+- comment_replies
+- likes
+- reactions
+- reposts
+- bookmarks
+- mentions
+- faceoffs
+- faceoff_options
+- faceoff_votes
+- faceoff_challenges
+- conversations
+- conversation_members
+- messages
+- message_reactions
+- group_invitations
+- notifications
+- live_sessions
+- live_participants
+- vibe_score_transactions
+- vibe_score_history
+- weekly_vibe_reports
+- ai_conversations
+- ai_messages
+- reports
+- blocks
+- user_settings
+- communities
+- community_members
+- community_events
+- challenges
+- challenge_entries
+- memories
+- creator_analytics
+- cookie_consents
+- session_activity
+- admin_roles
+- admin_permissions
+- admin_audit_logs
+- platform_settings
+- feature_modules
+- announcements
+- moderation_actions
+
+Include:
+
+- Primary keys.
+- Foreign keys.
+- Unique constraints.
+- Database indexes.
+- Timestamps.
+- Relationships.
+- Row Level Security policies.
+- Appropriate transaction handling.
+
+Prevent duplicate votes, duplicate follows and unauthorized data access.
+
+Never store sensitive information unnecessarily.
+
+---
+
+# 31. RECOMMENDED TECHNOLOGY STACK
+
+Preferred frontend:
+
+- React.
+- TypeScript.
+- Vite.
+- Tailwind CSS.
+- Lucide React.
+- Reusable components.
+- Responsive architecture.
+
+Preferred backend:
+
+- Supabase.
+- PostgreSQL.
+- Supabase Authentication.
+- Supabase Storage.
+- Supabase Realtime.
+- Secure Edge Functions.
+
+AI integration:
+
+- Google Gemini API or another suitable provider.
+- Secure server-side AI requests.
+
+Deployment:
+
+- Vercel or another suitable hosting platform.
+- Supabase production infrastructure.
+
+Never place secret keys, database service-role keys or AI API keys in frontend code.
+
+If an alternative technology is needed, explain the reason before changing the architecture.
+
+---
+
+# 32. PERFORMANCE AND OPTIMIZATION
+
+Make TeenConnect fast and lightweight.
+
+Frontend:
+
+- Code splitting.
+- Lazy loading.
+- Dynamic imports.
+- Component reuse.
+- Efficient state management.
+- Memoization where useful.
+- Debounced search.
+- Pagination.
+- Virtualized lists where appropriate.
+
+Media:
+
+- Image compression.
+- WebP or AVIF where supported.
+- Responsive image sizes.
+- Lazy loading.
+- Video thumbnails.
+- Efficient formats.
+- Adaptive streaming.
+- Suitable CDN.
+
+Backend:
+
+- Database indexes.
+- Optimized queries.
+- Caching where appropriate.
+- Secure pagination.
+- Connection pooling where supported.
+- Background processing.
+- Selective realtime subscriptions.
+
+User experience:
+
+- Skeleton loading.
+- Fast feedback.
+- Safe optimistic updates.
+- Clear retry options.
+- Duplicate submission prevention.
+- Reduced unnecessary animations.
+
+Target good Core Web Vitals.
+
+---
+
+# 33. RESPONSIVE DESIGN AND ACCESSIBILITY
+
+Support:
+
+- Android.
+- iPhone.
+- Tablets.
+- Laptops.
+- Desktop computers.
+
+Ensure:
+
+- No horizontal overflow.
+- Touch-friendly buttons.
+- Responsive navigation.
+- Readable typography.
+- Accessible forms.
+- Keyboard navigation.
+- Screen-reader support.
+- Appropriate contrast.
+- Responsive messaging.
+- Adaptive layouts.
+
+Consider making TeenConnect an installable Progressive Web App.
+
+Provide offline fallback behaviour.
+
+---
+
+# 34. PRIVACY, SECURITY AND TEEN SAFETY
+
+TeenConnect must prioritize user safety.
+
+Implement:
+
+- Secure authentication.
+- Age-appropriate registration.
+- Private and public accounts.
+- Follow request approval.
+- Messaging permissions.
+- Group invitation controls.
+- Blocking.
+- Reporting.
+- Content moderation.
+- Mention controls.
+- Story visibility.
+- Secure media storage.
+- Rate limiting.
+- Spam prevention.
+- Suspicious account detection.
+- Secure session handling.
+- Privacy settings.
+- Data deletion.
+- Account recovery.
+
+Do not publicly display exact home addresses or live locations.
+
+Do not expose private information.
+
+Apply appropriate privacy and child-protection laws in the markets where TeenConnect operates.
+
+Provide safe defaults for younger users.
+
+Use data minimization and appropriate retention policies.
+
+---
+
+# 35. ADMIN DASHBOARD SECURITY
+
+The administrative dashboard must be protected.
+
+Implement:
+
+- Role-based access control.
+- Two-factor authentication for privileged accounts.
+- Audit logging.
+- Permission checks.
+- Administrative session management.
+- Secure account recovery.
+- Restricted sensitive data access.
+- Backup and recovery.
+- Administrative activity history.
+
+Administrators must never be able to view user passwords or authentication secrets.
+
+All important administrative changes must be recorded.
+
+Require additional approval for particularly sensitive operations.
+
+---
+
+# 36. PROJECT STRUCTURE
+
+Use a clean modular architecture.
+
+Suggested structure:
+
+TeenConnect/
+
+- public/
+- src/
+  - assets/
+  - components/
+  - pages/
+  - layouts/
+  - hooks/
+  - services/
+  - contexts/
+  - types/
+  - utils/
+  - integrations/
+  - features/
+  - admin/
+- supabase/
+  - migrations/
+  - functions/
+- tests/
+- documentation/
+- .env.example
+- package.json
+- README.md
+
+Use reusable components, TypeScript types, input validation and proper error handling.
+
+Avoid unnecessary dependencies and duplicated logic.
+
+---
+
+# 37. TESTING
+
+Test:
+
+- Registration.
+- Login.
+- Logout.
+- Password recovery.
+- Profile editing.
+- Follow and follow-back.
+- Follow requests.
+- Post creation.
+- Media uploads.
+- Reposts.
+- Re-stories.
+- Face-Off voting.
+- Duplicate vote prevention.
+- Individual messaging.
+- Group invitations.
+- Group administration.
+- Vibe Score calculations.
+- Ask Vox integration.
+- Cookie consent.
+- Session management.
+- Admin permissions.
+- Content moderation.
+- Feature configuration.
+- Analytics.
+- Privacy.
+- Responsive layouts.
+
+Fix important errors before declaring a feature complete.
+
+---
+
+# 38. DEVELOPMENT PHASES
+
+## Phase 1 — Foundation
+
+- Project setup.
+- Design system.
+- Responsive navigation.
+- Backend connection.
+- Database.
+- Authentication.
+- User profiles.
+
+## Phase 2 — Social Functionality
+
+- Home feed.
+- Posts.
+- Stories.
+- Reels.
+- Comments.
+- Reactions.
+- Follow system.
+- Profile management.
+
+## Phase 3 — Signature Features
+
+- Face-Off.
+- Vibe Score.
+- What's Trending?
+- Mood of the Day.
+- Live Experiences.
+- Challenges.
+
+## Phase 4 — Communication
+
+- Individual messaging.
+- Group messaging.
+- Notifications.
+- Ask Vox.
+- Search.
+- Communities.
+
+## Phase 5 — Personalization and Creation
+
+- Memories.
+- Creator Studio.
+- Smart Discovery.
+- Community Calendar.
+
+## Phase 6 — Administration and Security
+
+- Admin Control Centre.
+- User management.
+- Content moderation.
+- Analytics.
+- Cookie management.
+- Session management.
+- Feature management.
+- Security testing.
+
+## Phase 7 — Optimization and Deployment
+
+- Performance optimization.
+- Responsive testing.
+- Production configuration.
+- Database migrations.
+- Storage configuration.
+- API integration.
+- Deployment.
+- Final testing.
+
+---
+
+# 39. IMPLEMENTATION RULES
+
+Follow these requirements carefully:
+
+1. Build a complete working application.
+2. Do not create only a landing page.
+3. Do not create non-functional buttons.
+4. Do not replace real backend functionality with fake data.
+5. Connect features to real database operations.
+6. Implement secure authentication.
+7. Protect user privacy.
+8. Prioritize performance.
+9. Use reusable components.
+10. Make navigation functional.
+11. Implement realtime functionality where appropriate.
+12. Support real media uploads.
+13. Implement the Admin Control Centre.
+14. Allow authorized administrators to manage all supported platform features.
+15. Support future modules.
+16. Provide proper documentation.
+17. Never expose secret keys.
+18. Never claim an integration works before configuring and testing it.
+19. Explain external services that require configuration.
+20. Do not remove major requested features without explaining why.
+21. Use a consistent architecture across all development phases.
+22. Implement proper validation and error handling.
+23. Keep the application expandable.
+24. Preserve user safety and privacy when adding new features.
+
+---
+
+# 40. FINAL DELIVERABLES
+
+At completion, provide:
+
+- Complete source code.
+- Database schema.
+- Database migrations.
+- Environment variable example.
+- Project setup instructions.
+- Backend configuration instructions.
+- API integration instructions.
+- Admin dashboard instructions.
+- Cookie and session configuration instructions.
+- Testing results.
+- Deployment instructions.
+- Documentation.
+- List of completed features.
+- List of integrations still requiring configuration.
+- Known limitations and future improvements.
+
+Do not report features as completed unless they have been implemented and tested.
+
+---
+
+# 41. FINAL PRODUCT VISION
+
+Create TeenConnect as a distinctive, beautiful, secure, fast, scalable and responsive social networking platform.
+
+It should be a complete social world where users can:
+
+- Express themselves.
+- Discover interests.
+- Make friends.
+- Communicate.
+- Create content.
+- Participate in communities.
+- Enjoy entertainment.
+- Share memories.
+- Learn.
+- Participate in challenges.
+- Discover new experiences.
+
+The platform must have a powerful administrative system that allows authorized administrators to monitor performance, understand general user interactions, manage users, moderate posts, reels and stories, configure settings, manage cookies and sessions, introduce new modules and continuously improve the application.
+
+TeenConnect must not be limited to its initial feature set.
+
+It must be built to support new ideas, new sections, new technologies and future improvements.
+
+The ultimate goal is to create an original social platform that can grow and evolve for many years without requiring a complete rebuild.
+
+**TEENCONNECT**
+
+**Express yourself. Find your people. Grow together.**

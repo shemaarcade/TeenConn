@@ -1,0 +1,65 @@
+{
+  "id": "/",
+  "name": "teenConn — Express yourself. Find your people.",
+  "short_name": "teenConn",
+  "description": "teenConn is a modern social community featuring Daily Drops with music, Face-Off A vs B polls, Reels, Mood of the Day, Live Rooms, Ask Vox AI, and real-time chat.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "theme_color": "#090d07",
+  "background_color": "#090d07",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["social", "entertainment", "lifestyle"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Create Daily Drop",
+      "short_name": "Daily Drop",
+      "description": "Jump directly into creating a post, Daily Drop, or reel",
+      "url": "/?action=create",
+      "icons": [{ "src": "/pwa-96x96.png", "sizes": "96x96", "type": "image/png" }]
+    },
+    {
+      "name": "Messages",
+      "short_name": "Messages",
+      "description": "Open your teenConn inbox and active chats",
+      "url": "/?action=messages",
+      "icons": [{ "src": "/pwa-96x96.png", "sizes": "96x96", "type": "image/png" }]
+    },
+    {
+      "name": "Ask Vox AI",
+      "short_name": "Ask Vox",
+      "description": "Get fast answers with web sources and images",
+      "url": "/?action=askvox",
+      "icons": [{ "src": "/pwa-96x96.png", "sizes": "96x96", "type": "image/png" }]
+    }
+  ]
+}
