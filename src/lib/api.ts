@@ -4,6 +4,10 @@ export function setAuthToken(token: string | null) {
   inMemoryToken = token;
 }
 
+export function getAuthToken(): string | null {
+  return inMemoryToken;
+}
+
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -21,7 +25,13 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
 
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(data.error || `Request failed (${resp.status})`);
+    const err = new Error(data.error || `Request failed (${resp.status})`) as Error & {
+      field?: string;
+      status?: number;
+    };
+    err.status = resp.status;
+    if (typeof data.field === 'string') err.field = data.field;
+    throw err;
   }
   return data as T;
 }

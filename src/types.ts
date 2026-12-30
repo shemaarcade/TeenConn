@@ -56,10 +56,17 @@ export interface TextOverlay {
 
 export interface UserProfile {
   uid: string;
-  displayName: string; // nickname
+  firstName?: string;
+  lastName?: string;
+  displayName: string; // nickname or full name
   username: string;
   email?: string;
   phone?: string;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  hasSecurityQuestion?: boolean;
+  securityQuestion?: string;
+  securityQuestionUpdatedAt?: string;
   birthDate?: string;
   gender?: string;
   bio?: string;
@@ -98,6 +105,8 @@ export interface UserProfile {
   };
   freeAdsUsed?: number;
   deactivated?: boolean;
+  storyArchiveEnabled?: boolean;
+  personalizationEnabled?: boolean;
   followersCount: number;
   followingCount: number;
   postsCount: number;
@@ -234,6 +243,8 @@ export interface StoryItem {
   dailyDropDate?: string;
   visibility: 'public' | 'followers';
   status: 'active' | 'archived' | 'removed';
+  archivedAt?: string;
+  isExpired?: boolean;
   reactionsCount: number;
   viewers: StoryViewer[];
   comments: StoryComment[];
@@ -504,6 +515,41 @@ export interface AuditLogItem {
   createdAt: string;
 }
 
+export type SecurityEventType =
+  | 'registration_attempt'
+  | 'registration_success'
+  | 'registration_duplicate'
+  | 'password_recovery_attempt'
+  | 'password_recovery_failed'
+  | 'password_recovery_locked'
+  | 'password_reset_completed'
+  | 'security_question_updated'
+  | 'login_failed'
+  | 'login_success';
+
+export interface SecurityEventItem {
+  id: string;
+  type: SecurityEventType;
+  actorUid?: string;
+  username?: string;
+  maskedContact?: string;
+  field?: string;
+  summary: string;
+  ipHash?: string;
+  createdAt: string;
+}
+
+export interface SecuritySummary {
+  registrationAttempts: number;
+  successfulRegistrations: number;
+  duplicateAttempts: number;
+  recoveryAttempts: number;
+  failedRecoveries: number;
+  recoveryLockouts: number;
+  completedResets: number;
+  failedLogins: number;
+}
+
 export interface PlatformSettings {
   appName: string;
   tagline: string;
@@ -526,7 +572,51 @@ export interface PlatformSettings {
     live: number;
     mood: number;
   };
+  appVersion?: string;
+  releaseNotes?: string;
+  publicAppUrl?: string;
+  sessionConfig?: {
+    inactivityHours: number;
+    rememberMeDays: number;
+    allowPersistentLogin: boolean;
+  };
+  storageConfig?: {
+    storyExpiryHours: number;
+    defaultStoryArchiveEnabled: boolean;
+    maxUploadMb: number;
+  };
+  searchConfig?: {
+    enabled: boolean;
+    includeBioAndInterests: boolean;
+    includeStories: boolean;
+    includeGroups: boolean;
+  };
+  recommendationConfig?: {
+    enabled: boolean;
+    boostInterests: boolean;
+    boostFollowing: boolean;
+    boostEngagement: boolean;
+    boostTrending: boolean;
+  };
+  pwaConfig?: {
+    autoCheckIntervalMinutes: number;
+    autoUpdatePrompt: boolean;
+    allowShare: boolean;
+  };
   updatedAt?: string;
+}
+
+export interface SessionItem {
+  id: string;
+  deviceLabel: string;
+  rememberMe: boolean;
+  requirePasswordNextTime: boolean;
+  locked: boolean;
+  inactivityHours: number;
+  lastActiveAt: string;
+  expiresAt: string;
+  createdAt: string;
+  isCurrent: boolean;
 }
 
 export interface AiChatMessage {

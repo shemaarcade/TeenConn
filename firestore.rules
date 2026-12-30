@@ -377,12 +377,7 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'bio', 'broadLocation', 'photoUrl', 'coverUrl', 'profileTheme', 'isPrivate', 'interests', 'updatedAt'])) ||
-        (isVerified()
-          && incoming().uid == existing().uid
-          && incoming().createdAt == existing().createdAt
-          && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['followersCount', 'followingCount', 'postsCount', 'vibeScore', 'vibeCreativity', 'vibeSocial', 'vibeConversations', 'vibeFaceOffs', 'vibeLive', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'bio', 'broadLocation', 'photoUrl', 'coverUrl', 'profileTheme', 'isPrivate', 'interests', 'updatedAt']))
       );
       allow delete: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
 
@@ -506,7 +501,16 @@ service cloud.firestore {
           && incoming().authorId == existing().authorId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'repostsCount', 'savesCount', 'updatedAt']))
+          && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+          && (
+            (incoming().likesCount == existing().likesCount + 1
+              && !exists(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))
+              && existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))) ||
+            (incoming().likesCount == existing().likesCount - 1
+              && incoming().likesCount >= 0
+              && exists(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid))
+              && !existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+          ))
       );
       allow delete: if isValidId(postId) && (isOwner(existing().authorId) || isAdmin());
 
@@ -549,8 +553,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isValidId(storyId) && isValidStory(incoming()) && (
         isAdmin() ||
-        (isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'caption'])) ||
-        (isVerified() && incoming().diff(existing()).affectedKeys().hasOnly(['reactionsCount']))
+        (isOwner(existing().authorId)
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'caption']))
       );
       allow delete: if isValidId(storyId) && (isOwner(existing().authorId) || isAdmin());
     }
@@ -567,8 +573,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isValidId(moodId) && isValidMood(incoming()) && (
         isAdmin() ||
-        (isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'visibility', 'caption'])) ||
-        (isVerified() && incoming().diff(existing()).affectedKeys().hasOnly(['reactionsCount']))
+        (isOwner(existing().authorId)
+          && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'visibility', 'caption']))
       );
       allow delete: if isValidId(moodId) && (isOwner(existing().authorId) || isAdmin());
     }
@@ -623,8 +631,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isValidId(sessionId) && isValidLiveSession(incoming()) && (
         isAdmin() ||
-        (isOwner(existing().hostId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description', 'participantsCount'])) ||
-        (isVerified() && incoming().diff(existing()).affectedKeys().hasOnly(['participantsCount']))
+        (isOwner(existing().hostId)
+          && incoming().hostId == existing().hostId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'title', 'description']))
       );
       allow delete: if isValidId(sessionId) && (isOwner(existing().hostId) || isAdmin());
     }
@@ -683,18 +693,39 @@ service cloud.firestore {
 
     // Communities
     match /communities/{communityId} {
-      allow get: if isValidId(communityId) && isVerified();
+      allow get: if isValidId(communityId) && isVerified() && (
+        existing().isPrivate == false ||
+        existing().creatorId == request.auth.uid ||
+        exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid)) ||
+        isAdmin()
+      );
       allow list: if isVerified() && (existing().isPrivate == false || existing().creatorId == request.auth.uid || isAdmin());
       allow create: if isValidId(communityId) && isVerified()
         && isValidCommunity(incoming())
         && incoming().creatorId == request.auth.uid
+        && incoming().membersCount == 1
         && incoming().createdAt == request.time;
       allow update: if isValidId(communityId) && isValidCommunity(incoming()) && (
         isAdmin() ||
-        (isOwner(existing().creatorId) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'isPrivate', 'membersCount'])) ||
-        (isVerified() && incoming().diff(existing()).affectedKeys().hasOnly(['membersCount']))
+        (isOwner(existing().creatorId)
+          && incoming().creatorId == existing().creatorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'isPrivate']))
       );
       allow delete: if isValidId(communityId) && (isOwner(existing().creatorId) || isAdmin());
+
+      match /members/{memberId} {
+        allow get: if isValidId(communityId) && isValidId(memberId) && (isOwner(memberId) || isAdmin());
+        allow list: if isAdmin();
+        allow create: if isValidId(communityId) && isValidId(memberId) && isOwner(memberId)
+          && incoming().keys().hasAll(['userId', 'joinedAt'])
+          && incoming().keys().hasOnly(['userId', 'joinedAt'])
+          && incoming().userId == memberId
+          && incoming().joinedAt == request.time
+          && exists(/databases/$(database)/documents/communities/$(communityId))
+          && get(/databases/$(database)/documents/communities/$(communityId)).data.isPrivate == false;
+        allow delete: if isValidId(communityId) && isValidId(memberId) && (isOwner(memberId) || isAdmin());
+      }
     }
 
     // Challenges
@@ -707,7 +738,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update: if isValidId(challengeId) && isValidChallenge(incoming()) && (
         isAdmin() ||
-        (isVerified() && incoming().diff(existing()).affectedKeys().hasOnly(['entriesCount']))
+        (isOwner(existing().creatorId)
+          && incoming().creatorId == existing().creatorId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status']))
       );
       allow delete: if isValidId(challengeId) && isAdmin();
     }

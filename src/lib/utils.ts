@@ -1,8 +1,9 @@
 import type { ImageEditState } from '../types';
 
-export function formatRelativeTime(ts?: string | Date | null): string {
-  if (!ts) return 'just now';
-  const date = typeof ts === 'string' ? new Date(ts) : ts;
+export function formatRelativeTime(ts?: string | number | Date | null): string {
+  if (ts === null || ts === undefined || ts === '') return 'just now';
+  const date = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(date.getTime())) return 'just now';
   const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
   if (diffSec < 60) return 'just now';
   const min = Math.floor(diffSec / 60);

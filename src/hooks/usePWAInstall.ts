@@ -40,18 +40,16 @@ function detectBrowser(): BrowserFamily {
 
 const PWA_INSTALLED_KEY = 'tc_pwa_installed';
 
-function detectStandalone(): boolean {
+function detectDisplayModeStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const mq = window.matchMedia?.('(display-mode: standalone)').matches;
   const wco = window.matchMedia?.('(display-mode: window-controls-overlay)').matches;
   const iosStandalone = (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
-  let storedInstalled = false;
-  try {
-    storedInstalled = localStorage.getItem(PWA_INSTALLED_KEY) === '1';
-  } catch {
-    storedInstalled = false;
-  }
-  return Boolean(mq || wco || iosStandalone || window.__tcAppInstalled || storedInstalled);
+  return Boolean(mq || wco || iosStandalone || window.__tcAppInstalled);
+}
+
+function detectStandalone(): boolean {
+  return detectDisplayModeStandalone();
 }
 
 function detectInIframe(): boolean {
@@ -81,7 +79,7 @@ export function usePWAInstall() {
     setBrowser(detectBrowser());
     setIsInIframe(detectInIframe());
     setIsSecure(window.isSecureContext);
-    const alreadyStandalone = detectStandalone();
+    const alreadyStandalone = detectDisplayModeStandalone();
     setIsInstalled(alreadyStandalone);
     if (alreadyStandalone) {
       try {
@@ -99,11 +97,19 @@ export function usePWAInstall() {
     };
 
     const handleBeforeInstallPrompt = (e: Event) => {
-      // If user already installed the app, don't surface the prompt again
-      if (detectStandalone()) return;
+      // If running inside the installed standalone window, never prompt again
+      if (detectDisplayModeStandalone()) return;
+      // Browser firing beforeinstallprompt proves the app is NOT currently installed
+      window.__tcAppInstalled = false;
+      try {
+        localStorage.removeItem(PWA_INSTALLED_KEY);
+      } catch {
+        // ignore
+      }
       e.preventDefault();
       const ev = e as BeforeInstallPromptEvent;
       window.__tcDeferredInstallPrompt = ev;
+      setIsInstalled(false);
       setDeferredPrompt(ev);
     };
 

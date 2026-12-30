@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Archive,
   Bookmark,
   Camera,
   Check,
@@ -24,7 +25,7 @@ import { useApp } from '../contexts/AppContext';
 import { apiFetch } from '../lib/api';
 import { buildImageFilterCss, formatRelativeTime, safeUrl, uploadMediaFile } from '../lib/utils';
 import { formatCompactScore, getVibeTier, VIBE_TIERS } from '../lib/vibeTiers';
-import type { FaceOffItem, PostItem, UserProfile } from '../types';
+import type { FaceOffItem, PostItem, StoryItem, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
 import { AvatarCropModal } from '../components/AvatarCropModal';
 import { TCLoader } from '../components/TCLoader';
@@ -34,7 +35,7 @@ import { ConfirmModal } from '../components/ConfirmModal';
 import { SponsoredAdCard } from '../components/SponsoredAdCard';
 import { useSponsoredAds } from '../hooks/useSponsoredAds';
 
-type ProfileTab = 'posts' | 'reels' | 'faceoffs' | 'saved';
+type ProfileTab = 'posts' | 'reels' | 'faceoffs' | 'saved' | 'archive';
 type FollowListKind = 'followers' | 'following' | 'mutual' | null;
 
 function normalizeExternalUrl(raw: string): string {
@@ -70,6 +71,7 @@ export function ProfilePage() {
   const [viewed, setViewed] = useState<(UserProfile & { isFollowing?: boolean }) | null>(null);
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [faceoffs, setFaceoffs] = useState<FaceOffItem[]>([]);
+  const [archivedStories, setArchivedStories] = useState<StoryItem[]>([]);
   const [tab, setTab] = useState<ProfileTab>('posts');
   const [editing, setEditing] = useState(false);
 
@@ -103,6 +105,13 @@ export function ProfilePage() {
   useEffect(() => {
     if (!targetUid) return;
     setTab('posts');
+    if (isMe) {
+      apiFetch<{ stories: StoryItem[] }>('/api/stories/archive')
+        .then((res) => setArchivedStories(res.stories || []))
+        .catch(() => setArchivedStories([]));
+    } else {
+      setArchivedStories([]);
+    }
     setEditing(false);
     setFollowModal(null);
     setShowAvatarChoice(false);
@@ -283,6 +292,7 @@ export function ProfilePage() {
     { id: 'reels', label: 'Reels', icon: <Film className="w-5 h-5" />, count: userReels.length, show: true },
     { id: 'faceoffs', label: 'Face-Offs', icon: <Swords className="w-5 h-5" />, count: faceoffs.length, show: true },
     { id: 'saved', label: 'Saved', icon: <Bookmark className="w-5 h-5" />, count: savedPosts.length, show: isMe },
+    { id: 'archive', label: 'Archive', icon: <Archive className="w-5 h-5" />, count: archivedStories.length, show: isMe },
   ];
 
   const renderSquareGrid = (items: PostItem[], emptyText: string) => {
@@ -740,6 +750,69 @@ export function ProfilePage() {
       )}
 
       {tab === 'saved' && isMe && renderSquareGrid(savedPosts, 'No saved posts yet. Open the triple-dot menu or Share to save posts here.')}
+
+      {tab === 'archive' && isMe && (
+        archivedStories.length === 0 ? (
+          <div className="tc-card p-10 text-center space-y-2">
+            <Archive className="w-7 h-7 mx-auto text-[var(--tc-muted)]" />
+            <div className="text-xs font-bold">Your Story Archive is empty</div>
+            <p className="text-[11px] text-[var(--tc-muted)]">
+              After 24 hours, your Daily Drops automatically move here privately where only you can view them.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {archivedStories.map((st) => (
+              <div
+                key={st.id}
+                className="relative aspect-[9/14] rounded-2xl overflow-hidden border border-[var(--tc-border)] bg-gradient-to-br from-[#131d0a] to-black flex flex-col justify-between p-3"
+              >
+                {st.mediaUrl && st.mediaType === 'image' && (
+                  <img
+                    src={safeUrl(st.mediaUrl)}
+                    alt={st.caption || 'Archived story'}
+                    className="absolute inset-0 w-full h-full object-cover opacity-85"
+                  />
+                )}
+                {st.mediaUrl && st.mediaType === 'video' && (
+                  <video
+                    src={safeUrl(st.mediaUrl)}
+                    className="absolute inset-0 w-full h-full object-cover opacity-85"
+                    muted
+                  />
+                )}
+                <div className="relative z-10 flex items-center justify-between gap-1">
+                  <span className="px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-bold text-white">
+                    {new Date(st.createdAt).toLocaleDateString()}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await apiFetch(`/api/stories/${st.id}`, { method: 'DELETE' });
+                        setArchivedStories((prev) => prev.filter((x) => x.id !== st.id));
+                        showToast('Archived story deleted.', 'info');
+                      } catch {
+                        showToast('Could not delete archived story.', 'error');
+                      }
+                    }}
+                    className="p-1.5 rounded-full bg-black/65 text-red-400 hover:bg-red-500/25"
+                    title="Delete archived story"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="relative z-10 bg-black/60 backdrop-blur-sm rounded-xl p-2 text-[11px] text-white space-y-0.5">
+                  {st.caption && <div className="line-clamp-2 font-medium">{st.caption}</div>}
+                  <div className="text-[10px] text-zinc-300">
+                    {st.reactionsCount || 0} likes · {(st.viewers || []).length} views
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
 
       {/* Floating Edit Profile Modal */}
       {editing && isMe && (

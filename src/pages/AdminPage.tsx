@@ -11,9 +11,11 @@ import {
   Upload,
   X,
   ClipboardList,
+  Server,
+  Download,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
-import { apiFetch } from '../lib/api';
+import { apiFetch, getAuthToken } from '../lib/api';
 import { formatRelativeTime, uploadMediaFile } from '../lib/utils';
 import type {
   AdOrderItem,
@@ -22,15 +24,17 @@ import type {
   ConversationItem,
   PostItem,
   ReportItem,
+  SecurityEventItem,
+  SecuritySummary,
   UserProfile,
 } from '../types';
 import { Avatar } from '../components/Avatar';
 import { TCLoader } from '../components/TCLoader';
 
-type AdminTab = 'overview' | 'users' | 'messages' | 'ads' | 'reports' | 'branding' | 'logs';
+type AdminTab = 'overview' | 'users' | 'messages' | 'ads' | 'reports' | 'branding' | 'security' | 'system' | 'logs';
 
 export function AdminPage() {
-  const { isAdmin, settings, refreshSettings, showToast } = useApp();
+  const { isAdmin, isSuperAdmin, settings, refreshSettings, showToast } = useApp();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -40,6 +44,18 @@ export function AdminPage() {
   const [reports, setReports] = useState<ReportItem[]>([]);
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventItem[]>([]);
+  const [securityFilter, setSecurityFilter] = useState<string>('all');
+  const [securitySummary, setSecuritySummary] = useState<SecuritySummary>({
+    registrationAttempts: 0,
+    successfulRegistrations: 0,
+    duplicateAttempts: 0,
+    recoveryAttempts: 0,
+    failedRecoveries: 0,
+    recoveryLockouts: 0,
+    completedResets: 0,
+    failedLogins: 0,
+  });
   const [counts, setCounts] = useState({
     faceoffs: 0,
     communities: 0,
@@ -67,6 +83,25 @@ export function AdminPage() {
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
 
+  // System & Controls state
+  const [systemStatus, setSystemStatus] = useState<any>(null);
+  const [sysVersion, setSysVersion] = useState(settings.appVersion || '2.0.0');
+  const [sysNotes, setSysNotes] = useState(settings.releaseNotes || '');
+  const [sysPublicUrl, setSysPublicUrl] = useState(
+    settings.publicAppUrl || 'https://ais-pre-sawujk5izy5ktgjphj2bfu-1059558555854.asia-east1.run.app'
+  );
+  const [inactivityHours, setInactivityHours] = useState(settings.sessionConfig?.inactivityHours ?? 5);
+  const [rememberMeDays, setRememberMeDays] = useState(settings.sessionConfig?.rememberMeDays ?? 14);
+  const [allowPersistentLogin, setAllowPersistentLogin] = useState(
+    settings.sessionConfig?.allowPersistentLogin !== false
+  );
+  const [storyExpiryHours, setStoryExpiryHours] = useState(settings.storageConfig?.storyExpiryHours ?? 24);
+  const [searchEnabled, setSearchEnabled] = useState(settings.searchConfig?.enabled !== false);
+  const [recEnabled, setRecEnabled] = useState(settings.recommendationConfig?.enabled !== false);
+  const [pwaAutoPrompt, setPwaAutoPrompt] = useState(settings.pwaConfig?.autoUpdatePrompt !== false);
+  const [savingSystem, setSavingSystem] = useState(false);
+  const [exportingZip, setExportingZip] = useState(false);
+
   const load = async () => {
     setLoading(true);
     try {
@@ -78,6 +113,8 @@ export function AdminPage() {
         reports: ReportItem[];
         announcements: AnnouncementItem[];
         auditLogs?: AuditLogItem[];
+        securityEvents?: SecurityEventItem[];
+        securitySummary?: SecuritySummary;
         counts: typeof counts;
       }>('/api/admin/overview');
       setUsers(data.users || []);
@@ -87,7 +124,35 @@ export function AdminPage() {
       setReports(data.reports || []);
       setAnnouncements(data.announcements || []);
       setAuditLogs(data.auditLogs || []);
+      setSecurityEvents(data.securityEvents || []);
+      if (data.securitySummary) setSecuritySummary(data.securitySummary);
       if (data.counts) setCounts((c) => ({ ...c, ...data.counts }));
+      try {
+        const sys = await apiFetch<any>('/api/admin/system-status');
+        setSystemStatus(sys);
+        if (sys.appVersion) setSysVersion(sys.appVersion);
+        if (sys.releaseNotes) setSysNotes(sys.releaseNotes);
+        if (sys.publicAppUrl) setSysPublicUrl(sys.publicAppUrl);
+        if (sys.settings?.sessionConfig) {
+          setInactivityHours(sys.settings.sessionConfig.inactivityHours ?? 5);
+          setRememberMeDays(sys.settings.sessionConfig.rememberMeDays ?? 14);
+          setAllowPersistentLogin(sys.settings.sessionConfig.allowPersistentLogin !== false);
+        }
+        if (sys.settings?.storageConfig) {
+          setStoryExpiryHours(sys.settings.storageConfig.storyExpiryHours ?? 24);
+        }
+        if (sys.settings?.searchConfig) {
+          setSearchEnabled(sys.settings.searchConfig.enabled !== false);
+        }
+        if (sys.settings?.recommendationConfig) {
+          setRecEnabled(sys.settings.recommendationConfig.enabled !== false);
+        }
+        if (sys.settings?.pwaConfig) {
+          setPwaAutoPrompt(sys.settings.pwaConfig.autoUpdatePrompt !== false);
+        }
+      } catch {
+        // ignore
+      }
     } catch {
       // ignore
     } finally {
@@ -224,7 +289,7 @@ export function AdminPage() {
           <h1 className="font-display text-2xl font-extrabold">teenConn Administration</h1>
         </div>
         <div className="flex gap-1 p-1 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] overflow-x-auto no-scrollbar">
-          {(['overview', 'users', 'messages', 'ads', 'reports', 'branding', 'logs'] as AdminTab[]).map((t) => (
+          {(['overview', 'users', 'messages', 'ads', 'reports', 'branding', 'security', 'system', 'logs'] as AdminTab[]).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -552,6 +617,331 @@ export function AdminPage() {
                   </div>
                 )}
               </form>
+            </div>
+          )}
+
+          {tab === 'security' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {[
+                  { label: 'Signup Attempts', value: securitySummary.registrationAttempts },
+                  { label: 'Successful Signups', value: securitySummary.successfulRegistrations },
+                  { label: 'Duplicate Blocks', value: securitySummary.duplicateAttempts },
+                  { label: 'Recovery Attempts', value: securitySummary.recoveryAttempts },
+                  { label: 'Failed Recoveries', value: securitySummary.failedRecoveries },
+                  { label: 'Lockouts', value: securitySummary.recoveryLockouts },
+                  { label: 'Password Resets', value: securitySummary.completedResets },
+                  { label: 'Failed Logins', value: securitySummary.failedLogins },
+                ].map((stat) => (
+                  <div key={stat.label} className="tc-card p-3.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--tc-muted)]">
+                      {stat.label}
+                    </div>
+                    <div className="font-display text-2xl font-extrabold text-[var(--tc-accent)] mt-1">
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { id: 'all', label: 'All events' },
+                  { id: 'registration_attempt', label: 'Signup attempts' },
+                  { id: 'registration_success', label: 'Signups' },
+                  { id: 'registration_duplicate', label: 'Duplicates' },
+                  { id: 'password_recovery_attempt', label: 'Recovery attempts' },
+                  { id: 'password_recovery_failed', label: 'Failed recovery' },
+                  { id: 'password_recovery_locked', label: 'Lockouts' },
+                  { id: 'password_reset_completed', label: 'Resets' },
+                  { id: 'login_failed', label: 'Failed logins' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setSecurityFilter(f.id)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold border ${
+                      securityFilter === f.id
+                        ? 'bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] border-[var(--tc-accent)]'
+                        : 'border-[var(--tc-border)] text-[var(--tc-muted)] hover:text-[var(--tc-ink)]'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="tc-card divide-y divide-[var(--tc-border)]">
+                <div className="px-4 py-2.5 text-[11px] text-[var(--tc-muted)] flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-[var(--tc-accent)]" />
+                  Passwords, password hashes, and security answers are never stored in event logs or visible to admins.
+                </div>
+                {securityEvents.filter((e) => securityFilter === 'all' || e.type === securityFilter).length === 0 ? (
+                  <div className="p-8 text-center text-xs text-[var(--tc-muted)]">No matching security events recorded yet.</div>
+                ) : (
+                  securityEvents
+                    .filter((e) => securityFilter === 'all' || e.type === securityFilter)
+                    .map((ev) => (
+                      <div key={ev.id} className="px-4 py-3 flex items-center justify-between gap-3 text-xs">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`text-[10px] font-bold uppercase tracking-wider ${
+                                ev.type.includes('failed') || ev.type.includes('locked') || ev.type.includes('duplicate')
+                                  ? 'text-red-400'
+                                  : ev.type.includes('success') || ev.type.includes('completed')
+                                  ? 'text-[var(--tc-accent)]'
+                                  : 'text-zinc-400'
+                              }`}
+                            >
+                              {ev.type.replace(/_/g, ' ')}
+                            </span>
+                            {ev.username && <span className="font-bold">@{ev.username}</span>}
+                            {ev.field && <span className="text-[10px] text-amber-400">field: {ev.field}</span>}
+                          </div>
+                          <div className="text-[var(--tc-muted)] truncate">{ev.summary}</div>
+                        </div>
+                        <span className="text-[10px] text-[var(--tc-muted)] shrink-0">
+                          {formatRelativeTime(ev.createdAt)}
+                        </span>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'system' && (
+            <div className="space-y-4">
+              {/* Health & Storage Monitoring */}
+              <div className="tc-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 className="font-display font-bold text-base flex items-center gap-2">
+                      <Server className="w-4 h-4 text-[var(--tc-accent)]" /> System Health &amp; Storage
+                    </h3>
+                    <p className="text-xs text-[var(--tc-muted)]">
+                      Live platform diagnostics (no secrets exposed).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={load}
+                    className="tc-btn-ghost px-3 py-1.5 text-xs font-bold"
+                  >
+                    Refresh Metrics
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    ['Status', systemStatus?.status || 'healthy'],
+                    ['App Version', `v${systemStatus?.appVersion || sysVersion}`],
+                    ['Active Sessions', systemStatus?.storage?.activeSessions ?? 0],
+                    ['Memory (RSS)', `${systemStatus?.memoryRssMb ?? 0} MB`],
+                    ['DB Size', `${Math.round(((systemStatus?.storage?.databaseBytes || 0) / 1024) * 10) / 10} KB`],
+                    ['Uploads', `${systemStatus?.storage?.uploadsFiles ?? 0} files`],
+                    ['Active Stories', systemStatus?.storage?.activeStories ?? 0],
+                    ['Archived Stories', systemStatus?.storage?.archivedStories ?? 0],
+                  ].map(([label, val]) => (
+                    <div key={String(label)} className="p-3 rounded-xl bg-[var(--tc-surface-muted)] border border-[var(--tc-border)]">
+                      <div className="text-[10px] text-[var(--tc-muted)]">{label}</div>
+                      <div className="font-display font-extrabold text-sm text-[var(--tc-accent)] mt-0.5 capitalize">{val}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Version, Policies & Controls */}
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setSavingSystem(true);
+                  try {
+                    await apiFetch('/api/settings', {
+                      method: 'PUT',
+                      body: JSON.stringify({
+                        appVersion: sysVersion.trim() || '2.0.0',
+                        releaseNotes: sysNotes.trim(),
+                        publicAppUrl: sysPublicUrl.trim(),
+                        sessionConfig: {
+                          inactivityHours: Number(inactivityHours) || 5,
+                          rememberMeDays: Number(rememberMeDays) || 14,
+                          allowPersistentLogin,
+                        },
+                        storageConfig: {
+                          storyExpiryHours: Number(storyExpiryHours) || 24,
+                          defaultStoryArchiveEnabled: true,
+                          maxUploadMb: 25,
+                        },
+                        searchConfig: {
+                          enabled: searchEnabled,
+                          includeBioAndInterests: true,
+                          includeStories: true,
+                          includeGroups: true,
+                        },
+                        recommendationConfig: {
+                          enabled: recEnabled,
+                          boostInterests: true,
+                          boostFollowing: true,
+                          boostEngagement: true,
+                          boostTrending: true,
+                        },
+                        pwaConfig: {
+                          autoCheckIntervalMinutes: 15,
+                          autoUpdatePrompt: pwaAutoPrompt,
+                          allowShare: true,
+                        },
+                      }),
+                    });
+                    await Promise.all([refreshSettings(), load()]);
+                    showToast('System settings & version updated!', 'success');
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not save system settings.', 'error');
+                  } finally {
+                    setSavingSystem(false);
+                  }
+                }}
+                className="tc-card p-5 space-y-4"
+              >
+                <h3 className="font-display font-bold text-sm">Version, Session &amp; Discovery Controls</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold mb-1">App Version</label>
+                    <input
+                      value={sysVersion}
+                      onChange={(e) => setSysVersion(e.target.value)}
+                      className="tc-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Public Share URL</label>
+                    <input
+                      value={sysPublicUrl}
+                      onChange={(e) => setSysPublicUrl(e.target.value)}
+                      className="tc-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold mb-1">Release Notes (shown on update banner)</label>
+                    <textarea
+                      value={sysNotes}
+                      onChange={(e) => setSysNotes(e.target.value)}
+                      rows={2}
+                      className="tc-input w-full px-3 py-2 text-xs resize-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Inactivity timeout (hours)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={72}
+                      value={inactivityHours}
+                      onChange={(e) => setInactivityHours(Number(e.target.value))}
+                      className="tc-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Remember Me duration (days)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={rememberMeDays}
+                      onChange={(e) => setRememberMeDays(Number(e.target.value))}
+                      className="tc-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold mb-1">Story public expiry (hours)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={168}
+                      value={storyExpiryHours}
+                      onChange={(e) => setStoryExpiryHours(Number(e.target.value))}
+                      className="tc-input w-full px-3 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--tc-surface-muted)] cursor-pointer">
+                    <span className="font-semibold">Allow persistent login</span>
+                    <input type="checkbox" checked={allowPersistentLogin} onChange={(e) => setAllowPersistentLogin(e.target.checked)} className="accent-[var(--tc-accent)] w-4 h-4" />
+                  </label>
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--tc-surface-muted)] cursor-pointer">
+                    <span className="font-semibold">Global smart search</span>
+                    <input type="checkbox" checked={searchEnabled} onChange={(e) => setSearchEnabled(e.target.checked)} className="accent-[var(--tc-accent)] w-4 h-4" />
+                  </label>
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--tc-surface-muted)] cursor-pointer">
+                    <span className="font-semibold">Personalized recommendations</span>
+                    <input type="checkbox" checked={recEnabled} onChange={(e) => setRecEnabled(e.target.checked)} className="accent-[var(--tc-accent)] w-4 h-4" />
+                  </label>
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-[var(--tc-surface-muted)] cursor-pointer">
+                    <span className="font-semibold">Auto-update prompt banner</span>
+                    <input type="checkbox" checked={pwaAutoPrompt} onChange={(e) => setPwaAutoPrompt(e.target.checked)} className="accent-[var(--tc-accent)] w-4 h-4" />
+                  </label>
+                </div>
+
+                <div className="flex justify-end">
+                  <button type="submit" disabled={savingSystem} className="tc-btn-primary px-5 py-2 text-xs font-bold">
+                    {savingSystem ? 'Saving...' : 'Save System Controls'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Safe Source Code ZIP Export (Super Admin Owner Only) */}
+              <div className="tc-card p-5 space-y-3 border border-[var(--tc-accent)]/35">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display font-bold text-sm flex items-center gap-2">
+                      <Download className="w-4 h-4 text-[var(--tc-accent)]" /> Safe Project Source Export (.zip)
+                    </h3>
+                    <p className="text-[11px] text-[var(--tc-muted)] mt-0.5">
+                      Downloads TeenConnect source code with all real <span className="font-mono">.env</span> secrets, <span className="font-mono">data/</span> user records, <span className="font-mono">uploads/</span>, <span className="font-mono">backups/</span>, keys, and <span className="font-mono">node_modules/</span> excluded.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!isSuperAdmin || exportingZip}
+                    onClick={async () => {
+                      setExportingZip(true);
+                      try {
+                        const token = getAuthToken();
+                        const res = await fetch('/api/admin/export-project', {
+                          method: 'GET',
+                          credentials: 'include',
+                          headers: token ? { Authorization: `Bearer ${token}` } : {},
+                        });
+                        if (!res.ok) {
+                          const err = await res.json().catch(() => ({ error: 'Export failed.' }));
+                          throw new Error(err.error || 'Export failed.');
+                        }
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `teenconn-source-export-${new Date().toISOString().slice(0, 10)}.zip`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                        showToast('Safe project ZIP exported!', 'success');
+                        load();
+                      } catch (err: any) {
+                        showToast(err?.message || 'Could not export ZIP.', 'error');
+                      } finally {
+                        setExportingZip(false);
+                      }
+                    }}
+                    className="tc-btn-primary px-4 py-2 text-xs font-extrabold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    <Download className="w-4 h-4" />
+                    {exportingZip ? 'Packaging ZIP...' : isSuperAdmin ? 'Download Project ZIP' : 'Super Admin Only'}
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 

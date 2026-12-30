@@ -30,14 +30,23 @@ import { SettingsPage } from './pages/SettingsPage';
 import { AdminPage } from './pages/AdminPage';
 import { GamesPage } from './pages/GamesPage';
 
+import { useState } from 'react';
+import { Lock, Eye, EyeOff } from 'lucide-react';
 import { TCLoader } from './components/TCLoader';
 import { OnboardingQuizModal } from './components/OnboardingQuizModal';
 import { BirthdayModal } from './components/BirthdayModal';
+import { ShareAppModal } from './components/ShareAppModal';
+import { Avatar } from './components/Avatar';
 
 function MainRouter() {
   const {
     authReady,
     user,
+    isLocked,
+    unlockApp,
+    signOut,
+    shareAppModalOpen,
+    setShareAppModalOpen,
     activeSection,
     setActiveSection,
     settings,
@@ -45,6 +54,10 @@ function MainRouter() {
     setBirthdayModalOpen,
     voxPending,
   } = useApp();
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockErr, setUnlockErr] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [showUnlockPass, setShowUnlockPass] = useState(false);
 
   if (!authReady) {
     return (
@@ -59,6 +72,85 @@ function MainRouter() {
 
   if (!user) {
     return <WelcomeScreen />;
+  }
+
+  if (isLocked) {
+    const handleUnlock = async (e: React.FormEvent) => {
+      e.preventDefault();
+      setUnlockErr('');
+      if (!unlockPassword) {
+        setUnlockErr('Enter your password to unlock.');
+        return;
+      }
+      setUnlockBusy(true);
+      try {
+        await unlockApp(unlockPassword);
+        setUnlockPassword('');
+      } catch (err: any) {
+        setUnlockErr(err?.message || 'Incorrect password.');
+      } finally {
+        setUnlockBusy(false);
+      }
+    };
+    return (
+      <div className="min-h-screen bg-[#080a08] text-white flex items-center justify-center p-4">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-sm rounded-3xl bg-[#10130f] border border-[var(--tc-accent)]/45 p-6 space-y-4 shadow-2xl text-center"
+        >
+          <div className="w-12 h-12 rounded-2xl bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center mx-auto">
+            <Lock className="w-6 h-6" />
+          </div>
+          <div className="flex flex-col items-center gap-2">
+            <Avatar name={user.displayName} photoUrl={user.photoUrl} size={56} ring />
+            <div>
+              <div className="font-display font-extrabold text-base">{user.displayName}</div>
+              <div className="text-xs text-zinc-400">@{user.username} · App locked</div>
+            </div>
+          </div>
+          <p className="text-xs text-zinc-400">
+            Enter your password to resume your session. Your account and active session stay safe.
+          </p>
+          {unlockErr && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {unlockErr}
+            </div>
+          )}
+          <div className="relative text-left">
+            <input
+              autoFocus
+              type={showUnlockPass ? 'text' : 'password'}
+              value={unlockPassword}
+              onChange={(e) => setUnlockPassword(e.target.value)}
+              placeholder="Password"
+              className="w-full rounded-xl bg-white/5 border border-white/15 px-4 py-2.5 pr-10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--tc-accent)]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowUnlockPass((v) => !v)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
+              aria-label="Toggle password visibility"
+            >
+              {showUnlockPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+          <button
+            type="submit"
+            disabled={unlockBusy}
+            className="w-full rounded-full py-2.5 text-sm font-extrabold bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] hover:brightness-95 disabled:opacity-60"
+          >
+            {unlockBusy ? 'Unlocking...' : 'Unlock App'}
+          </button>
+          <button
+            type="button"
+            onClick={signOut}
+            className="w-full text-xs text-zinc-400 hover:text-white underline"
+          >
+            Sign out instead
+          </button>
+        </form>
+      </div>
+    );
   }
 
   const renderPage = () => {
@@ -116,6 +208,10 @@ function MainRouter() {
       <BirthdayModal
         open={birthdayModalOpen}
         onClose={() => setBirthdayModalOpen(false)}
+      />
+      <ShareAppModal
+        open={shareAppModalOpen}
+        onClose={() => setShareAppModalOpen(false)}
       />
       {voxPending && activeSection !== 'askvox' && (
         <button

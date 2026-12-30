@@ -1,0 +1,51 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isValidImage() {
+      return request.resource.size > 0
+        && request.resource.size <= 9 * 1024 * 1024
+        && request.resource.contentType.matches('image/(png|jpeg|webp|gif)');
+    }
+
+    function isValidMedia() {
+      return request.resource.size > 0
+        && request.resource.size <= 9 * 1024 * 1024
+        && request.resource.contentType.matches('(image/(png|jpeg|webp|gif)|video/(mp4|webm)|audio/(mpeg|mp4|webm|ogg|wav|aac|x-m4a))');
+    }
+
+    // User profile avatars & covers
+    match /users/{userId}/profile/{fileName} {
+      allow read: if isVerified();
+      allow write: if isOwner(userId) && isValidImage();
+      allow delete: if isOwner(userId);
+    }
+
+    // Posts, reels, stories, moods, faceoffs media
+    match /users/{userId}/media/{fileName} {
+      allow read: if isVerified();
+      allow write: if isOwner(userId) && isValidMedia();
+      allow delete: if isOwner(userId);
+    }
+
+    // Direct message attachments (private to sender & authorized backends/signed URLs)
+    match /users/{userId}/messages/{fileName} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId) && isValidMedia();
+      allow delete: if isOwner(userId);
+    }
+  }
+}

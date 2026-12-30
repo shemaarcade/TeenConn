@@ -10,37 +10,59 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 
+import {
+  logEvent,
+  maskContact,
+  hashSecretValue,
+  verifySecretValue,
+  timingSafeStringEqual,
+  hasEmailProvider,
+  hasSmsProvider,
+  getActiveEmailProvider,
+  getRuntimeEnvStatus,
+  getClientIp,
+  createRateLimiter,
+  csrfOriginGuard,
+  isAllowedOrigin,
+  verifyFileSignature,
+  isSafeHttpOrRelativeUrl,
+} from './server/security.js';
+import {
+  SECURITY_QUESTIONS,
+  normalizeEmailInput,
+  normalizePhoneInput,
+  normalizeSecurityAnswerInput,
+} from './src/lib/securityQuestions.js';
+import { createSafeProjectZip } from './server/zipExport.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.basename(__dirname) === 'dist-server' ? path.resolve(__dirname, '..') : __dirname;
 
+const IS_PROD = process.env.NODE_ENV === 'production';
 const PORT = Number(process.env.PORT) || 3000;
-const UPLOADS_DIR = path.resolve(__dirname, 'uploads');
-const DATA_DIR = path.resolve(__dirname, 'data');
+const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
+const DATA_DIR = path.resolve(ROOT_DIR, 'data');
 const DB_FILE = path.resolve(DATA_DIR, 'teenconn-db.json');
 
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const SECRET_FILE = path.resolve(DATA_DIR, '.session-secret');
-function loadOrCreateSessionSecret(): string {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  try {
-    if (fs.existsSync(SECRET_FILE)) {
-      const existing = fs.readFileSync(SECRET_FILE, 'utf-8').trim();
-      if (existing.length >= 32) return existing;
-    }
-  } catch {
-    // ignore
+function loadSessionSecret(): string {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret.length >= 32) return envSecret;
+  if (IS_PROD) {
+    logEvent('error', 'missing_session_secret', {
+      message: 'SESSION_SECRET environment variable (32+ chars) is required when NODE_ENV=production.',
+    });
+    process.exit(1);
   }
-  const generated = crypto.randomBytes(32).toString('hex');
-  try {
-    fs.writeFileSync(SECRET_FILE, generated, { mode: 0o600 });
-  } catch {
-    // ignore
-  }
-  return generated;
+  logEvent('warn', 'ephemeral_session_secret', {
+    message: 'Using in-memory ephemeral session secret for non-production runtime.',
+  });
+  return crypto.randomBytes(32).toString('hex');
 }
-const SESSION_SECRET = loadOrCreateSessionSecret();
+const SESSION_SECRET = loadSessionSecret();
 const SESSION_COOKIE = 'tc_session';
 
 const ai = new GoogleGenAI({
@@ -53,6 +75,8 @@ const ai = new GoogleGenAI({
 // ------------------------------------------------------------
 interface StoredAccount {
   uid: string;
+  firstName?: string;
+  lastName?: string;
   username: string;
   displayName: string;
   email?: string;
@@ -87,6 +111,24 @@ interface StoredAccount {
   freeAdsUsed?: number;
   deactivated?: boolean;
   passwordHash: string; // salt:hash (scrypt)
+  securityQuestion?: string;
+  securityAnswerHash?: string; // salt:hash (scrypt) — NEVER exposed
+  securityQuestionUpdatedAt?: string;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
+  tokenVersion?: number;
+  storyArchiveEnabled?: boolean;
+  personalizationEnabled?: boolean;
+  engagementSignals?: {
+    likedCategories: Record<string, number>;
+    likedAuthorIds: Record<string, number>;
+    watchedReelCategories: Record<string, number>;
+    savedCategories: Record<string, number>;
+    sharedCategories: Record<string, number>;
+    hiddenIds: string[];
+  };
+  dailyGameVibeDate?: string;
+  dailyGameVibePts?: number;
   followersCount: number;
   followingCount: number;
   postsCount: number;
@@ -120,6 +162,23 @@ interface StoredAccount {
   updatedAt: string;
 }
 
+interface SessionRecord {
+  id: string;
+  uid: string;
+  tokenVersion: number;
+  deviceLabel: string;
+  userAgent: string;
+  ipHash: string;
+  rememberMe: boolean;
+  inactivityLimitMs: number;
+  requirePasswordNextTime: boolean;
+  locked: boolean;
+  expiresAt: number;
+  lastActiveAt: number;
+  createdAt: string;
+  revokedAt?: string;
+}
+
 interface DBState {
   accounts: StoredAccount[];
   follows: Array<{ followerId: string; targetId: string; createdAt: string }>;
@@ -141,6 +200,58 @@ interface DBState {
   moodPlaylists: Array<Record<string, any>>;
   adOrders: Array<Record<string, any>>;
   helpQuestions?: Array<Record<string, any>>;
+  otpChallenges?: Array<{
+    id: string;
+    uid: string;
+    purpose: 'signup' | 'login' | 'reset' | 'change_contact';
+    channel: 'email' | 'phone';
+    destination: string;
+    codeHash: string;
+    attempts: number;
+    maxAttempts: number;
+    expiresAt: number;
+    lastSentAt: number;
+    resendCount: number;
+    consumed: boolean;
+    createdAt: string;
+  }>;
+  securityEvents?: Array<{
+    id: string;
+    type:
+      | 'registration_attempt'
+      | 'registration_success'
+      | 'registration_duplicate'
+      | 'password_recovery_attempt'
+      | 'password_recovery_failed'
+      | 'password_recovery_locked'
+      | 'password_reset_completed'
+      | 'security_question_updated'
+      | 'login_failed'
+      | 'login_success';
+    actorUid?: string;
+    username?: string;
+    maskedContact?: string;
+    field?: string;
+    summary: string;
+    ipHash?: string;
+    createdAt: string;
+  }>;
+  recoverySessions?: Array<{
+    id: string;
+    uid?: string;
+    identifierKey: string;
+    isDecoy?: boolean;
+    securityQuestion: string;
+    attempts: number;
+    maxAttempts: number;
+    verified: boolean;
+    resetTokenHash?: string;
+    expiresAt: number;
+    consumed: boolean;
+    createdAt: string;
+  }>;
+  recoveryLockouts?: Record<string, { attempts: number; firstAttemptAt: number; lockedUntil: number }>;
+  sessions?: SessionRecord[];
   settings: Record<string, any>;
 }
 
@@ -167,6 +278,38 @@ const DEFAULT_SETTINGS = {
     live: 5,
     mood: 3,
   },
+  appVersion: '2.0.0',
+  releaseNotes:
+    'Persistent sessions & device manager, story archives, smart multi-field search, personalized discovery feed, auto-updating PWA, and safe project export.',
+  publicAppUrl: 'https://ais-pre-sawujk5izy5ktgjphj2bfu-1059558555854.asia-east1.run.app',
+  sessionConfig: {
+    inactivityHours: 5,
+    rememberMeDays: 14,
+    allowPersistentLogin: true,
+  },
+  storageConfig: {
+    storyExpiryHours: 24,
+    defaultStoryArchiveEnabled: true,
+    maxUploadMb: 25,
+  },
+  searchConfig: {
+    enabled: true,
+    includeBioAndInterests: true,
+    includeStories: true,
+    includeGroups: true,
+  },
+  recommendationConfig: {
+    enabled: true,
+    boostInterests: true,
+    boostFollowing: true,
+    boostEngagement: true,
+    boostTrending: true,
+  },
+  pwaConfig: {
+    autoCheckIntervalMinutes: 15,
+    autoUpdatePrompt: true,
+    allowShare: true,
+  },
   updatedAt: new Date().toISOString(),
 };
 
@@ -192,6 +335,11 @@ function createEmptyDB(): DBState {
     moodPlaylists: [],
     adOrders: [],
     helpQuestions: [],
+    otpChallenges: [],
+    securityEvents: [],
+    recoverySessions: [],
+    recoveryLockouts: {},
+    sessions: [],
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -216,6 +364,91 @@ function saveDB() {
   fs.renameSync(tmp, DB_FILE);
 }
 
+// Safe, idempotent startup migration — preserves all existing user accounts and data
+function migrateDB() {
+  let changed = false;
+  if (!Array.isArray(db.securityEvents)) {
+    db.securityEvents = [];
+    changed = true;
+  }
+  if (!Array.isArray(db.recoverySessions)) {
+    db.recoverySessions = [];
+    changed = true;
+  }
+  if (!db.recoveryLockouts || typeof db.recoveryLockouts !== 'object') {
+    db.recoveryLockouts = {};
+    changed = true;
+  }
+  if (!Array.isArray(db.sessions)) {
+    db.sessions = [];
+    changed = true;
+  }
+  // Ensure nested default settings objects stay populated without overwriting custom admin values
+  for (const key of ['sessionConfig', 'storageConfig', 'searchConfig', 'recommendationConfig', 'pwaConfig'] as const) {
+    const def = (DEFAULT_SETTINGS as any)[key];
+    if (!db.settings[key] || typeof db.settings[key] !== 'object') {
+      db.settings[key] = { ...def };
+      changed = true;
+    } else {
+      const merged = { ...def, ...db.settings[key] };
+      if (JSON.stringify(merged) !== JSON.stringify(db.settings[key])) {
+        db.settings[key] = merged;
+        changed = true;
+      }
+    }
+  }
+  for (const acc of db.accounts) {
+    if (typeof acc.storyArchiveEnabled !== 'boolean') {
+      acc.storyArchiveEnabled = true;
+      changed = true;
+    }
+    if (typeof acc.personalizationEnabled !== 'boolean') {
+      acc.personalizationEnabled = true;
+      changed = true;
+    }
+    if (!acc.engagementSignals || typeof acc.engagementSignals !== 'object') {
+      acc.engagementSignals = {
+        likedCategories: {},
+        likedAuthorIds: {},
+        watchedReelCategories: {},
+        savedCategories: {},
+        sharedCategories: {},
+        hiddenIds: [],
+      };
+      changed = true;
+    }
+    if (acc.email) {
+      const normEmail = normalizeEmailInput(acc.email);
+      if (normEmail !== acc.email) {
+        acc.email = normEmail;
+        changed = true;
+      }
+    }
+    if (acc.phone) {
+      const normPhone = normalizePhoneInput(acc.phone);
+      if (normPhone !== acc.phone) {
+        acc.phone = normPhone;
+        changed = true;
+      }
+    }
+    if (!acc.firstName && acc.displayName) {
+      const parts = acc.displayName.trim().split(/\s+/);
+      if (parts[0]) {
+        acc.firstName = parts[0];
+        if (!acc.lastName && parts.length > 1) {
+          acc.lastName = parts.slice(1).join(' ');
+        }
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    saveDB();
+    logEvent('info', 'db_migration_applied', { accountsCount: db.accounts.length });
+  }
+}
+migrateDB();
+
 // ------------------------------------------------------------
 // Crypto & Session Helpers
 // ------------------------------------------------------------
@@ -234,14 +467,58 @@ function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(keyBuf, derivedBuf);
 }
 
-function signToken(uid: string): string {
-  const exp = Date.now() + 14 * 24 * 3600 * 1000;
-  const payload = Buffer.from(JSON.stringify({ uid, exp })).toString('base64url');
+const SERVER_BUILD_ID = crypto.createHash('sha256').update(`${DEFAULT_SETTINGS.appVersion}-${Date.now()}`).digest('hex').slice(0, 12);
+let lastSessionSaveAt = 0;
+
+function getSessionConfig() {
+  const cfg = db.settings?.sessionConfig || DEFAULT_SETTINGS.sessionConfig;
+  return {
+    inactivityHours: Math.max(1, Math.min(72, Number(cfg.inactivityHours) || 5)),
+    rememberMeDays: Math.max(1, Math.min(60, Number(cfg.rememberMeDays) || 14)),
+    allowPersistentLogin: cfg.allowPersistentLogin !== false,
+  };
+}
+
+function parseDeviceLabel(uaRaw?: string): string {
+  const ua = String(uaRaw || '');
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/SamsungBrowser/i.test(ua)) browser = 'Samsung Internet';
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+  else if (/curl/i.test(ua)) browser = 'API Client';
+
+  let os = 'Device';
+  if (/iPhone/i.test(ua)) os = 'iPhone';
+  else if (/iPad/i.test(ua)) os = 'iPad';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+  return `${browser} on ${os}`;
+}
+
+function pruneSessions() {
+  if (!Array.isArray(db.sessions)) db.sessions = [];
+  const now = Date.now();
+  const cutoffRevoked = now - 7 * 24 * 3600 * 1000;
+  db.sessions = db.sessions.filter((s) => {
+    if (s.revokedAt) return new Date(s.revokedAt).getTime() > cutoffRevoked;
+    return s.expiresAt > now;
+  });
+}
+
+function signToken(uid: string, tokenVersion = 0, sid?: string, ttlMs?: number): string {
+  const exp = Date.now() + (ttlMs ?? 14 * 24 * 3600 * 1000);
+  const body: Record<string, any> = { uid, ver: tokenVersion, exp };
+  if (sid) body.sid = sid;
+  const payload = Buffer.from(JSON.stringify(body)).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyToken(token: string): string | null {
+function verifyToken(token: string): { uid: string; ver: number; sid?: string; exp: number } | null {
   try {
     const [payload, sig] = token.split('.');
     if (!payload || !sig) return null;
@@ -251,10 +528,147 @@ function verifyToken(token: string): string | null {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8'));
     if (!decoded.uid || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) return null;
-    return decoded.uid;
+    return {
+      uid: String(decoded.uid),
+      ver: Number(decoded.ver || 0),
+      sid: decoded.sid ? String(decoded.sid) : undefined,
+      exp: decoded.exp,
+    };
   } catch {
     return null;
   }
+}
+
+function createUserSession(
+  account: StoredAccount,
+  req: Request,
+  opts?: { rememberMe?: boolean; requirePasswordNextTime?: boolean }
+): { session: SessionRecord; token: string; cookieMaxAgeSec: number | null } {
+  pruneSessions();
+  const cfg = getSessionConfig();
+  const requirePasswordNextTime = Boolean(opts?.requirePasswordNextTime);
+  const rememberMe = cfg.allowPersistentLogin && !requirePasswordNextTime && opts?.rememberMe !== false;
+  const inactivityLimitMs = cfg.inactivityHours * 3600 * 1000;
+  const ttlMs = rememberMe ? cfg.rememberMeDays * 24 * 3600 * 1000 : inactivityLimitMs;
+  const now = Date.now();
+  const ua = String(req.headers['user-agent'] || '').slice(0, 220);
+
+  const session: SessionRecord = {
+    id: `sess_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+    uid: account.uid,
+    tokenVersion: account.tokenVersion || 0,
+    deviceLabel: parseDeviceLabel(ua),
+    userAgent: ua,
+    ipHash: hashIpForLog(req),
+    rememberMe,
+    inactivityLimitMs,
+    requirePasswordNextTime,
+    locked: false,
+    expiresAt: now + ttlMs,
+    lastActiveAt: now,
+    createdAt: new Date(now).toISOString(),
+  };
+
+  db.sessions = db.sessions || [];
+  db.sessions.unshift(session);
+  // Keep at most 25 active sessions per user
+  const userSessions = db.sessions.filter((s) => s.uid === account.uid && !s.revokedAt);
+  if (userSessions.length > 25) {
+    for (const stale of userSessions.slice(25)) {
+      stale.revokedAt = new Date(now).toISOString();
+    }
+  }
+
+  const token = signToken(account.uid, account.tokenVersion || 0, session.id, ttlMs);
+  const cookieMaxAgeSec = requirePasswordNextTime ? null : Math.floor(ttlMs / 1000);
+  return { session, token, cookieMaxAgeSec };
+}
+
+function revokeAllUserSessions(uid: string, exceptSessionId?: string) {
+  const nowIso = new Date().toISOString();
+  for (const s of db.sessions || []) {
+    if (s.uid === uid && !s.revokedAt && s.id !== exceptSessionId) {
+      s.revokedAt = nowIso;
+    }
+  }
+}
+
+function sanitizeSession(s: SessionRecord, currentSid?: string) {
+  return {
+    id: s.id,
+    deviceLabel: s.deviceLabel,
+    rememberMe: s.rememberMe,
+    requirePasswordNextTime: s.requirePasswordNextTime,
+    locked: Boolean(s.locked),
+    inactivityHours: Math.round((s.inactivityLimitMs / 3600000) * 10) / 10,
+    lastActiveAt: new Date(s.lastActiveAt).toISOString(),
+    expiresAt: new Date(s.expiresAt).toISOString(),
+    createdAt: s.createdAt,
+    isCurrent: Boolean(currentSid && s.id === currentSid),
+  };
+}
+
+// Short-lived single-use WebSocket auth tickets (60s TTL)
+const wsTickets = new Map<string, { uid: string; expiresAt: number }>();
+function issueWsTicket(uid: string): string {
+  const now = Date.now();
+  for (const [k, v] of wsTickets.entries()) {
+    if (v.expiresAt <= now) wsTickets.delete(k);
+  }
+  const ticket = crypto.randomBytes(24).toString('base64url');
+  wsTickets.set(ticket, { uid, expiresAt: now + 60_000 });
+  return ticket;
+}
+function consumeWsTicket(ticket: string): string | null {
+  const entry = wsTickets.get(ticket);
+  if (!entry) return null;
+  wsTickets.delete(ticket);
+  if (entry.expiresAt <= Date.now()) return null;
+  return entry.uid;
+}
+
+function resolveSessionFromToken(
+  token: string | null
+): { user: StoredAccount; session: SessionRecord | null } | null {
+  if (!token) return null;
+  const decoded = verifyToken(token);
+  if (!decoded) return null;
+  const acc = db.accounts.find((a) => a.uid === decoded.uid) || null;
+  if (!acc) return null;
+  if (acc.status === 'suspended') return null;
+  if (Number(acc.tokenVersion || 0) !== decoded.ver) return null;
+
+  if (decoded.sid) {
+    const sess = (db.sessions || []).find((s) => s.id === decoded.sid && s.uid === acc.uid);
+    if (!sess || sess.revokedAt) return null;
+    const now = Date.now();
+    if (sess.expiresAt <= now) {
+      sess.revokedAt = new Date(now).toISOString();
+      return null;
+    }
+    // Enforce inactivity timeout for non-rememberMe sessions
+    if (!sess.rememberMe && now - sess.lastActiveAt > sess.inactivityLimitMs) {
+      sess.revokedAt = new Date(now).toISOString();
+      return null;
+    }
+    // Sliding session refresh (avoid writing disk on every single asset ping)
+    if (!sess.locked && now - sess.lastActiveAt > 60_000) {
+      const cfg = getSessionConfig();
+      sess.lastActiveAt = now;
+      sess.expiresAt = now + (sess.rememberMe ? cfg.rememberMeDays * 24 * 3600 * 1000 : sess.inactivityLimitMs);
+      if (now - lastSessionSaveAt > 120_000) {
+        lastSessionSaveAt = now;
+        try {
+          saveDB();
+        } catch {
+          // ignore non-critical refresh flush error
+        }
+      }
+    }
+    return { user: acc, session: sess };
+  }
+
+  return { user: acc, session: null };
 }
 
 function parseCookies(cookieHeader?: string): Record<string, string> {
@@ -270,12 +684,13 @@ function parseCookies(cookieHeader?: string): Record<string, string> {
   return map;
 }
 
-function setSessionCookie(res: Response, token: string, req?: Request) {
+function setSessionCookie(res: Response, token: string, req?: Request, maxAgeSec: number | null = 14 * 24 * 3600) {
   const isSecure = !req || req.secure || req.headers['x-forwarded-proto'] === 'https';
   const attrs = isSecure
     ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned'
     : 'Path=/; HttpOnly; SameSite=Lax';
-  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${attrs}; Max-Age=${14 * 24 * 3600}`);
+  const maxAgePart = maxAgeSec === null ? '' : `; Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`;
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; ${attrs}${maxAgePart}`);
 }
 
 function clearSessionCookie(res: Response, req?: Request) {
@@ -363,8 +778,15 @@ function sanitizeAccount(acc: StoredAccount, includePrivate = false, viewerUid?:
     updatedAt: acc.updatedAt,
   };
   if (includePrivate) {
+    pub.firstName = acc.firstName || '';
+    pub.lastName = acc.lastName || '';
     pub.email = acc.email || '';
     pub.phone = acc.phone || '';
+    pub.emailVerified = Boolean(acc.emailVerified);
+    pub.phoneVerified = Boolean(acc.phoneVerified);
+    pub.hasSecurityQuestion = Boolean(acc.securityQuestion && acc.securityAnswerHash);
+    pub.securityQuestion = acc.securityQuestion || '';
+    pub.securityQuestionUpdatedAt = acc.securityQuestionUpdatedAt || '';
     pub.birthDate = acc.birthDate || '';
     pub.gender = acc.gender || '';
     pub.heardFrom = acc.heardFrom || '';
@@ -389,35 +811,44 @@ function sanitizeAccount(acc: StoredAccount, includePrivate = false, viewerUid?:
     };
     pub.freeAdsUsed = acc.freeAdsUsed || 0;
     pub.deactivated = Boolean(acc.deactivated);
+    pub.storyArchiveEnabled = acc.storyArchiveEnabled !== false;
+    pub.personalizationEnabled = acc.personalizationEnabled !== false;
     pub.cookieConsent = acc.cookieConsent;
   }
   return pub;
 }
 
-function getSessionUser(req: Request): StoredAccount | null {
-  let token: string | null = null;
+function extractRequestToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
   if (authHeader?.startsWith('Bearer ')) {
-    token = authHeader.slice(7).trim();
+    const t = authHeader.slice(7).trim();
+    if (t) return t;
   }
-  if (!token) {
-    const cookies = parseCookies(req.headers.cookie);
-    token = cookies[SESSION_COOKIE] || null;
-  }
-  if (!token) return null;
-  const uid = verifyToken(token);
-  if (!uid) return null;
-  return db.accounts.find((a) => a.uid === uid) || null;
+  const cookies = parseCookies(req.headers.cookie);
+  return cookies[SESSION_COOKIE] || null;
+}
+
+function getSessionContext(req: Request): { user: StoredAccount; session: SessionRecord | null } | null {
+  return resolveSessionFromToken(extractRequestToken(req));
+}
+
+function getSessionUser(req: Request): StoredAccount | null {
+  return getSessionContext(req)?.user || null;
 }
 
 function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
-  if (!user) {
+  const ctx = getSessionContext(req);
+  if (!ctx) {
     res.status(401).json({ error: 'Please sign in to continue.' });
     return;
   }
-  user.lastActiveAt = new Date().toISOString();
-  (req as any).user = user;
+  if (ctx.session?.locked) {
+    res.status(423).json({ error: 'Your app session is locked. Enter your password to unlock.', locked: true });
+    return;
+  }
+  ctx.user.lastActiveAt = new Date().toISOString();
+  (req as any).user = ctx.user;
+  (req as any).session = ctx.session;
   next();
 }
 
@@ -426,12 +857,17 @@ function isAdminUser(u: StoredAccount): boolean {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const user = getSessionUser(req);
-  if (!user || !isAdminUser(user)) {
+  const ctx = getSessionContext(req);
+  if (!ctx || !isAdminUser(ctx.user)) {
     res.status(403).json({ error: 'Administrator access required.' });
     return;
   }
-  (req as any).user = user;
+  if (ctx.session?.locked) {
+    res.status(423).json({ error: 'Session is locked. Unlock with your password first.', locked: true });
+    return;
+  }
+  (req as any).user = ctx.user;
+  (req as any).session = ctx.session;
   next();
 }
 
@@ -477,19 +913,133 @@ function pushAudit(actor: StoredAccount, action: string, targetType: string, tar
   if (db.auditLogs.length > 500) db.auditLogs = db.auditLogs.slice(0, 500);
 }
 
+function hashIdentifierForKey(raw: string): string {
+  return crypto.createHmac('sha256', SESSION_SECRET).update(String(raw || '').toLowerCase()).digest('hex').slice(0, 24);
+}
+
+function hashIpForLog(req: Request): string {
+  return crypto.createHash('sha256').update(getClientIp(req)).digest('hex').slice(0, 12);
+}
+
+type SecurityEventType =
+  | 'registration_attempt'
+  | 'registration_success'
+  | 'registration_duplicate'
+  | 'password_recovery_attempt'
+  | 'password_recovery_failed'
+  | 'password_recovery_locked'
+  | 'password_reset_completed'
+  | 'security_question_updated'
+  | 'login_failed'
+  | 'login_success';
+
+function pushSecurityEvent(
+  req: Request,
+  type: SecurityEventType,
+  opts: {
+    actorUid?: string;
+    username?: string;
+    maskedContact?: string;
+    field?: string;
+    summary: string;
+  }
+) {
+  db.securityEvents = db.securityEvents || [];
+  db.securityEvents.unshift({
+    id: `se_${crypto.randomUUID()}`,
+    type,
+    actorUid: opts.actorUid,
+    username: opts.username,
+    maskedContact: opts.maskedContact,
+    field: opts.field,
+    summary: opts.summary,
+    ipHash: hashIpForLog(req),
+    createdAt: new Date().toISOString(),
+  });
+  if (db.securityEvents.length > 1000) db.securityEvents = db.securityEvents.slice(0, 1000);
+}
+
+function getSecuritySummary() {
+  const events = db.securityEvents || [];
+  const count = (t: SecurityEventType) => events.filter((e) => e.type === t).length;
+  return {
+    registrationAttempts: count('registration_attempt'),
+    successfulRegistrations: count('registration_success'),
+    duplicateAttempts: count('registration_duplicate'),
+    recoveryAttempts: count('password_recovery_attempt'),
+    failedRecoveries: count('password_recovery_failed'),
+    recoveryLockouts: count('password_recovery_locked'),
+    completedResets: count('password_reset_completed'),
+    failedLogins: count('login_failed'),
+  };
+}
+
 // ------------------------------------------------------------
 // Express App
 // ------------------------------------------------------------
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
+const generalLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 240,
+  keyPrefix: 'api',
+});
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 40,
+  keyPrefix: 'auth',
+  message: 'Too many authentication attempts. Please wait a few minutes and try again.',
+});
+const recoveryLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 15,
+  keyPrefix: 'recovery',
+  message: 'Too many password recovery attempts. Please wait 15 minutes and try again.',
+});
+const otpLimiter = createRateLimiter({
+  windowMs: 15 * 60_000,
+  max: 20,
+  keyPrefix: 'otp',
+  message: 'Too many requests. Please wait before trying again.',
+});
+const uploadLimiter = createRateLimiter({
+  windowMs: 10 * 60_000,
+  max: 40,
+  keyPrefix: 'upload',
+  message: 'Upload limit reached. Please wait a moment and try again.',
+});
+const aiLimiter = createRateLimiter({
+  windowMs: 5 * 60_000,
+  max: 25,
+  keyPrefix: 'ai',
+  message: 'Ask Vox request limit reached. Please try again shortly.',
+});
+
 app.use((req: Request, res: Response, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
+
+  // Strict CORS allowlist (never wildcard '*' with credentials)
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+  if (origin && isAllowedOrigin(origin, host)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+
   if (req.path === '/sw.js' || req.path === '/dev-sw.js' || req.path === '/manifest.webmanifest') {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Service-Worker-Allowed', '/');
@@ -500,103 +1050,346 @@ app.use((req: Request, res: Response, next) => {
   next();
 });
 app.use(express.json({ limit: '14mb' }));
+app.use('/api', generalLimiter, csrfOriginGuard);
 
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true, aiConfigured: Boolean(process.env.GEMINI_API_KEY), service: 'teenConn' });
+  res.json({
+    ok: true,
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    emailConfigured: hasEmailProvider(),
+    emailProvider: getActiveEmailProvider(),
+    smsConfigured: hasSmsProvider(),
+    service: 'teenConn',
+    version: db.settings?.appVersion || DEFAULT_SETTINGS.appVersion,
+  });
+});
+
+app.get('/api/app/version', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    version: db.settings?.appVersion || DEFAULT_SETTINGS.appVersion,
+    buildId: SERVER_BUILD_ID,
+    updatedAt: db.settings?.updatedAt || new Date().toISOString(),
+    releaseNotes: db.settings?.releaseNotes || DEFAULT_SETTINGS.releaseNotes,
+    publicAppUrl: db.settings?.publicAppUrl || DEFAULT_SETTINGS.publicAppUrl,
+    pwaConfig: db.settings?.pwaConfig || DEFAULT_SETTINGS.pwaConfig,
+  });
 });
 
 // ------------------------------------------------------------
-// Auth Routes (Username / Nickname / DOB / Email OR Phone / Password)
+// Auth Routes (Direct Registration + Security-Question Recovery)
 // ------------------------------------------------------------
-const signupSchema = z.object({
-  username: z.string().min(3).max(30).regex(/^[a-zA-Z0-9_]+$/),
-  displayName: z.string().min(1).max(60),
-  contact: z.string().min(5).max(150).optional(), // email or phone
-  email: z.string().min(5).max(150).optional(),
-  phone: z.string().min(7).max(40).optional(),
-  birthDate: z.string().min(8).max(20),
-  password: z.string().min(6).max(128),
-  gender: z.string().max(30).optional(),
-  bio: z.string().max(300).optional(),
-  broadLocation: z.string().max(60).optional(),
-  photoUrl: z.string().max(600).optional(),
+const SECURITY_QUESTION_SET = new Set<string>(SECURITY_QUESTIONS);
+const DECOY_ANSWER_HASH = hashSecretValue('__teenconn_decoy_never_matches__');
+const RECOVERY_TTL_MS = 10 * 60_000; // 10 minutes
+const RECOVERY_LOCKOUT_WINDOW_MS = 30 * 60_000; // 30 minutes
+const RECOVERY_LOCKOUT_DURATION_MS = 15 * 60_000; // 15 minutes
+const RECOVERY_MAX_FAILED_ATTEMPTS = 5;
+
+const signupSchema = z
+  .object({
+    firstName: z.string().trim().min(1).max(40),
+    lastName: z.string().trim().min(1).max(40),
+    displayName: z.string().trim().min(1).max(60).optional(),
+    username: z.string().trim().min(3).max(30).regex(/^[a-zA-Z0-9_]+$/),
+    email: z.string().trim().email().max(150),
+    phone: z.string().trim().min(7).max(40),
+    birthDate: z.string().min(8).max(20),
+    password: z.string().min(6).max(128),
+    confirmPassword: z.string().min(6).max(128),
+    securityQuestion: z.string().trim().min(5).max(200),
+    securityAnswer: z.string().trim().min(2).max(120),
+    gender: z.string().max(30).optional(),
+    bio: z.string().max(300).optional(),
+    broadLocation: z.string().max(60).optional(),
+    photoUrl: z.string().max(600).optional(),
+  })
+  .refine((d) => d.password === d.confirmPassword, {
+    message: 'Passwords do not match.',
+    path: ['confirmPassword'],
+  });
+
+function pruneRecoveryState() {
+  const now = Date.now();
+  db.recoverySessions = (db.recoverySessions || []).filter(
+    (s) => !s.consumed && s.expiresAt > now - 60_000
+  );
+  if (db.recoverySessions.length > 500) {
+    db.recoverySessions = db.recoverySessions.slice(-500);
+  }
+  const lockouts = db.recoveryLockouts || {};
+  for (const [key, entry] of Object.entries(lockouts)) {
+    if (entry.lockedUntil < now && now - entry.firstAttemptAt > RECOVERY_LOCKOUT_WINDOW_MS) {
+      delete lockouts[key];
+    }
+  }
+  db.recoveryLockouts = lockouts;
+}
+
+function getActiveLockoutRemainingSec(keys: string[]): number {
+  const now = Date.now();
+  const lockouts = db.recoveryLockouts || {};
+  let maxWait = 0;
+  for (const key of keys) {
+    const entry = lockouts[key];
+    if (entry && entry.lockedUntil > now) {
+      maxWait = Math.max(maxWait, Math.ceil((entry.lockedUntil - now) / 1000));
+    }
+  }
+  return maxWait;
+}
+
+function recordFailedRecoveryLockout(keys: string[]): boolean {
+  const now = Date.now();
+  db.recoveryLockouts = db.recoveryLockouts || {};
+  let triggeredLockout = false;
+  for (const key of keys) {
+    const current = db.recoveryLockouts[key];
+    if (!current || now - current.firstAttemptAt > RECOVERY_LOCKOUT_WINDOW_MS) {
+      db.recoveryLockouts[key] = { attempts: 1, firstAttemptAt: now, lockedUntil: 0 };
+    } else {
+      current.attempts += 1;
+      if (current.attempts >= RECOVERY_MAX_FAILED_ATTEMPTS) {
+        current.lockedUntil = now + RECOVERY_LOCKOUT_DURATION_MS;
+        triggeredLockout = true;
+      }
+    }
+  }
+  return triggeredLockout;
+}
+
+function clearRecoveryLockouts(keys: string[]) {
+  if (!db.recoveryLockouts) return;
+  for (const key of keys) {
+    delete db.recoveryLockouts[key];
+  }
+}
+
+function getDeterministicDecoyQuestion(identifierKey: string): string {
+  const idx = parseInt(identifierKey.slice(0, 8), 16) % SECURITY_QUESTIONS.length;
+  return SECURITY_QUESTIONS[Number.isFinite(idx) ? idx : 0];
+}
+
+function findAccountByIdentifier(identifier: string): StoredAccount | undefined {
+  const lower = String(identifier || '').trim().toLowerCase();
+  const normEmail = normalizeEmailInput(lower);
+  const cleanPhone = normalizePhoneInput(lower);
+  const digitsOnly = cleanPhone.replace(/\+/g, '');
+  return db.accounts.find(
+    (a) =>
+      a.username.toLowerCase() === lower ||
+      (a.email && normalizeEmailInput(a.email) === normEmail) ||
+      (digitsOnly.length >= 7 &&
+        a.phone &&
+        (normalizePhoneInput(a.phone) === cleanPhone ||
+          normalizePhoneInput(a.phone).replace(/\+/g, '') === digitsOnly))
+  );
+}
+
+function findDuplicateRegistrationField(opts: {
+  username: string;
+  email: string;
+  phone: string;
+  excludeUid?: string;
+}): { field: 'username' | 'email' | 'phone'; message: string } | null {
+  const normUsername = opts.username.toLowerCase();
+  const normEmail = normalizeEmailInput(opts.email);
+  const normPhone = normalizePhoneInput(opts.phone);
+  const phoneDigits = normPhone.replace(/\+/g, '');
+
+  for (const acc of db.accounts) {
+    if (opts.excludeUid && acc.uid === opts.excludeUid) continue;
+    if (acc.username.toLowerCase() === normUsername) {
+      return { field: 'username', message: 'This username is already taken.' };
+    }
+    if (normEmail && acc.email && normalizeEmailInput(acc.email) === normEmail) {
+      return { field: 'email', message: 'This email address is already registered.' };
+    }
+    if (phoneDigits.length >= 7 && acc.phone) {
+      const existingPhone = normalizePhoneInput(acc.phone);
+      if (existingPhone === normPhone || existingPhone.replace(/\+/g, '') === phoneDigits) {
+        return { field: 'phone', message: 'This phone number is already associated with another account.' };
+      }
+    }
+  }
+  return null;
+}
+
+// Fast field-level duplicate check for immediate registration UX
+app.post('/api/auth/check-availability', authLimiter, (req: Request, res: Response) => {
+  const field = String(req.body?.field || '').trim();
+  const rawValue = String(req.body?.value || '').trim();
+  if (!['username', 'email', 'phone'].includes(field) || !rawValue) {
+    res.status(400).json({ error: 'Provide a valid field and value to check.' });
+    return;
+  }
+
+  if (field === 'username') {
+    const clean = rawValue.toLowerCase();
+    if (!/^[a-z0-9_]{3,30}$/.test(clean)) {
+      res.json({ available: false, field: 'username', message: 'Use 3–30 letters, numbers, or underscores.' });
+      return;
+    }
+    const taken = db.accounts.some((a) => a.username.toLowerCase() === clean);
+    res.json({
+      available: !taken,
+      field: 'username',
+      message: taken ? 'This username is already taken.' : 'Username is available.',
+    });
+    return;
+  }
+
+  if (field === 'email') {
+    const clean = normalizeEmailInput(rawValue);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      res.json({ available: false, field: 'email', message: 'Enter a valid email address.' });
+      return;
+    }
+    const taken = db.accounts.some((a) => a.email && normalizeEmailInput(a.email) === clean);
+    res.json({
+      available: !taken,
+      field: 'email',
+      message: taken ? 'This email address is already registered.' : 'Email address is available.',
+    });
+    return;
+  }
+
+  const cleanPhone = normalizePhoneInput(rawValue);
+  const digits = cleanPhone.replace(/\+/g, '');
+  if (digits.length < 7 || digits.length > 20) {
+    res.json({ available: false, field: 'phone', message: 'Enter a valid phone number.' });
+    return;
+  }
+  const taken = db.accounts.some((a) => {
+    if (!a.phone) return false;
+    const ep = normalizePhoneInput(a.phone);
+    return ep === cleanPhone || ep.replace(/\+/g, '') === digits;
+  });
+  res.json({
+    available: !taken,
+    field: 'phone',
+    message: taken ? 'This phone number is already associated with another account.' : 'Phone number is available.',
+  });
 });
 
-app.post('/api/auth/signup', (req: Request, res: Response) => {
+app.get('/api/auth/security-questions', (_req: Request, res: Response) => {
+  res.json({ questions: SECURITY_QUESTIONS });
+});
+
+app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
   const parsed = signupSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Please fill in all fields accurately (username letters/numbers/underscore, password 6+ chars).' });
+    const firstIssue = parsed.error.issues[0];
+    const issueField = String(firstIssue?.path?.[0] || '');
+    let msg = 'Please complete all required registration fields accurately.';
+    if (issueField === 'confirmPassword') msg = 'Passwords do not match.';
+    else if (issueField === 'email') msg = 'Please enter a valid email address.';
+    else if (issueField === 'phone') msg = 'Please enter a valid phone number (at least 7 digits).';
+    else if (issueField === 'username') msg = 'Username must be 3–30 letters, numbers, or underscores.';
+    else if (issueField === 'password') msg = 'Password must be at least 6 characters.';
+    else if (issueField === 'firstName') msg = 'First name is required.';
+    else if (issueField === 'lastName') msg = 'Last name is required.';
+    else if (issueField === 'securityQuestion') msg = 'Please select a security question.';
+    else if (issueField === 'securityAnswer') msg = 'Please enter a security answer (at least 2 characters).';
+    res.status(400).json({ error: msg, field: issueField || undefined });
     return;
   }
 
-  const username = parsed.data.username.toLowerCase();
-  const rawContact = (parsed.data.contact || parsed.data.email || parsed.data.phone || '').trim();
-  if (!rawContact) {
-    res.status(400).json({ error: 'Enter a valid email address or phone number.' });
+  const firstName = parsed.data.firstName.trim();
+  const lastName = parsed.data.lastName.trim();
+  const username = parsed.data.username.trim().toLowerCase();
+  const email = normalizeEmailInput(parsed.data.email);
+  const phone = normalizePhoneInput(parsed.data.phone);
+  const phoneDigits = phone.replace(/\+/g, '');
+
+  if (phoneDigits.length < 7 || phoneDigits.length > 20) {
+    res.status(400).json({ error: 'Please enter a valid phone number.', field: 'phone' });
     return;
   }
-  const isEmail = rawContact.includes('@');
-  const email = isEmail ? rawContact.toLowerCase() : parsed.data.email?.trim().toLowerCase() || undefined;
-  const phone = !isEmail
-    ? rawContact.replace(/[^\d+]/g, '')
-    : parsed.data.phone
-    ? parsed.data.phone.replace(/[^\d+]/g, '')
-    : undefined;
 
-  if (!email && (!phone || phone.length < 7)) {
-    res.status(400).json({ error: 'Enter a valid email address or phone number.' });
+  if (!SECURITY_QUESTION_SET.has(parsed.data.securityQuestion)) {
+    res.status(400).json({ error: 'Please choose one of the provided security questions.', field: 'securityQuestion' });
+    return;
+  }
+
+  const normalizedAnswer = normalizeSecurityAnswerInput(parsed.data.securityAnswer);
+  if (normalizedAnswer.length < 2) {
+    res.status(400).json({ error: 'Please enter a security answer of at least 2 characters.', field: 'securityAnswer' });
     return;
   }
 
   // Age check (>= 13 years old for teenConn safety)
   const dob = new Date(parsed.data.birthDate);
   if (Number.isNaN(dob.getTime())) {
-    res.status(400).json({ error: 'Please enter a valid date of birth.' });
+    res.status(400).json({ error: 'Please enter a valid date of birth.', field: 'birthDate' });
     return;
   }
   const ageMs = Date.now() - dob.getTime();
   const ageYears = ageMs / (365.25 * 24 * 3600 * 1000);
   if (ageYears < 13) {
-    res.status(403).json({ error: 'You must be at least 13 years old to create a teenConn account.' });
+    res.status(403).json({ error: 'You must be at least 13 years old to create a teenConn account.', field: 'birthDate' });
     return;
   }
 
-  if (db.accounts.some((a) => a.username === username)) {
-    res.status(409).json({ error: 'That username is already taken. Try another one.' });
-    return;
-  }
-  if (email && db.accounts.some((a) => a.email === email)) {
-    res.status(409).json({ error: 'An account with this email already exists.' });
-    return;
-  }
-  if (phone && db.accounts.some((a) => a.phone === phone)) {
-    res.status(409).json({ error: 'An account with this phone number already exists.' });
+  const photoUrl = parsed.data.photoUrl?.trim() || '';
+  if (photoUrl && !isSafeHttpOrRelativeUrl(photoUrl)) {
+    res.status(400).json({ error: 'Invalid profile photo URL.' });
     return;
   }
 
-  const isFirstOrOwner =
-    db.accounts.length === 0 || (email && email === 'mireilleineza0@gmail.com');
+  // Log registration attempt (no password or security answer!)
+  pushSecurityEvent(req, 'registration_attempt', {
+    username,
+    maskedContact: maskContact('email', email),
+    summary: `Registration attempt for @${username}`,
+  });
+
+  // Synchronous atomic duplicate check + insert (no await between check and write prevents race duplicates)
+  const duplicate = findDuplicateRegistrationField({ username, email, phone });
+  if (duplicate) {
+    pushSecurityEvent(req, 'registration_duplicate', {
+      username,
+      maskedContact: duplicate.field === 'phone' ? maskContact('phone', phone) : maskContact('email', email),
+      field: duplicate.field,
+      summary: `Duplicate ${duplicate.field} rejected during signup (@${username})`,
+    });
+    saveDB();
+    logEvent('info', 'registration_duplicate_rejected', { field: duplicate.field, username });
+    res.status(409).json({ error: duplicate.message, field: duplicate.field });
+    return;
+  }
 
   const now = new Date().toISOString();
+  const displayName = (parsed.data.displayName?.trim() || `${firstName} ${lastName}`.trim()).slice(0, 60);
+
+  // Never auto-promote public registrants to super_admin; use POST /api/auth/claim-admin with ADMIN_BOOTSTRAP_SECRET.
   const account: StoredAccount = {
     uid: `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    firstName,
+    lastName,
     username,
-    displayName: parsed.data.displayName.trim(),
+    displayName,
     email,
     phone,
+    emailVerified: false,
+    phoneVerified: false,
+    tokenVersion: 0,
     birthDate: parsed.data.birthDate,
     gender: parsed.data.gender?.trim() || '',
     bio: parsed.data.bio?.trim() || '',
     broadLocation: parsed.data.broadLocation?.trim() || '',
-    photoUrl: parsed.data.photoUrl?.trim() || '',
+    photoUrl,
     coverUrl: '',
     isPrivate: false,
-    isVerified: Boolean(isFirstOrOwner),
-    role: isFirstOrOwner ? 'super_admin' : 'member',
+    isVerified: false,
+    role: 'member',
     status: 'active',
     interests: [],
     contactsSynced: false,
     passwordHash: hashPassword(parsed.data.password),
+    securityQuestion: parsed.data.securityQuestion,
+    securityAnswerHash: hashSecretValue(normalizedAnswer),
+    securityQuestionUpdatedAt: now,
     followersCount: 0,
     followingCount: 0,
     postsCount: 0,
@@ -611,30 +1404,47 @@ app.post('/api/auth/signup', (req: Request, res: Response) => {
   };
 
   db.accounts.push(account);
+  pushSecurityEvent(req, 'registration_success', {
+    actorUid: account.uid,
+    username: account.username,
+    maskedContact: maskContact('email', email),
+    summary: `Account created for @${account.username}`,
+  });
   saveDB();
 
-  const token = signToken(account.uid);
-  setSessionCookie(res, token, req);
-  res.status(201).json({ token, user: sanitizeAccount(account, true) });
+  const { session, token, cookieMaxAgeSec } = createUserSession(account, req, {
+    rememberMe: true,
+    requirePasswordNextTime: false,
+  });
+  saveDB();
+
+  setSessionCookie(res, token, req, cookieMaxAgeSec);
+  logEvent('info', 'registration_success', { uid: account.uid, username: account.username });
+  res.status(201).json({
+    token,
+    user: sanitizeAccount(account, true),
+    session: sanitizeSession(session, session.id),
+    isNewAccount: true,
+  });
 });
 
-app.post('/api/auth/login', (req: Request, res: Response) => {
-  const identifier = String(req.body?.identifier || '').trim().toLowerCase();
+app.post('/api/auth/login', authLimiter, (req: Request, res: Response) => {
+  const identifier = String(req.body?.identifier || '').trim();
   const password = String(req.body?.password || '');
+  const rememberMe = req.body?.rememberMe !== false;
+  const requirePasswordNextTime = Boolean(req.body?.requirePasswordNextTime);
   if (!identifier || !password) {
     res.status(400).json({ error: 'Enter your username, email, or phone and password.' });
     return;
   }
 
-  const cleanPhone = identifier.replace(/[^\d+]/g, '');
-  const account = db.accounts.find(
-    (a) =>
-      a.username === identifier ||
-      (a.email && a.email === identifier) ||
-      (cleanPhone.length >= 7 && a.phone === cleanPhone)
-  );
-
+  const account = findAccountByIdentifier(identifier);
   if (!account || !verifyPassword(password, account.passwordHash)) {
+    pushSecurityEvent(req, 'login_failed', {
+      maskedContact: identifier.includes('@') ? maskContact('email', identifier) : identifier.slice(0, 20),
+      summary: 'Failed login attempt (invalid credentials)',
+    });
+    saveDB();
     res.status(401).json({ error: 'Invalid credentials. Please check and try again.' });
     return;
   }
@@ -643,42 +1453,554 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     return;
   }
 
-  const token = signToken(account.uid);
-  if (account.deactivated) {
-    account.deactivated = false;
-    saveDB();
-  }
-  setSessionCookie(res, token, req);
-  res.json({ token, user: sanitizeAccount(account, true) });
+  if (account.deactivated) account.deactivated = false;
+  account.lastActiveAt = new Date().toISOString();
+  account.updatedAt = account.lastActiveAt;
+  const { session, token, cookieMaxAgeSec } = createUserSession(account, req, {
+    rememberMe,
+    requirePasswordNextTime,
+  });
+  pushSecurityEvent(req, 'login_success', {
+    actorUid: account.uid,
+    username: account.username,
+    summary: `Successful login for @${account.username} (${session.deviceLabel})`,
+  });
+  saveDB();
+
+  setSessionCookie(res, token, req, cookieMaxAgeSec);
+  logEvent('info', 'login_success', { uid: account.uid, username: account.username });
+  res.json({
+    token,
+    user: sanitizeAccount(account, true),
+    session: sanitizeSession(session, session.id),
+  });
+});
+
+// Retired email/SMS OTP endpoints — kept explicitly as 410 Gone so stale clients get a clear response
+app.post('/api/auth/verify-otp', (_req: Request, res: Response) => {
+  res.status(410).json({
+    error: 'Email OTP verification is no longer required. Sign in directly with your password.',
+  });
+});
+
+app.post('/api/auth/resend-otp', (_req: Request, res: Response) => {
+  res.status(410).json({
+    error: 'Email OTP verification is no longer required.',
+  });
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response) => {
+  const ctx = getSessionContext(req);
+  if (ctx?.session) {
+    ctx.session.revokedAt = new Date().toISOString();
+    saveDB();
+  }
   clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 
-app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+// Step 1 of Security-Question Password Recovery: Lookup account & return security question
+app.post('/api/auth/forgot-password', recoveryLimiter, (req: Request, res: Response) => {
+  pruneRecoveryState();
   const identifier = String(req.body?.identifier || '').trim();
   if (!identifier) {
-    res.status(400).json({ error: 'Enter your username, email, or phone number.' });
+    res.status(400).json({ error: 'Enter your username, email address, or phone number.' });
     return;
   }
+
+  const identifierKey = hashIdentifierForKey(identifier);
+  const ipKey = `ip:${hashIpForLog(req)}`;
+  const lockoutWait = getActiveLockoutRemainingSec([identifierKey, ipKey]);
+  if (lockoutWait > 0) {
+    res.status(429).json({
+      error: `Too many failed recovery attempts. Please wait ${Math.ceil(lockoutWait / 60)} minute${Math.ceil(lockoutWait / 60) === 1 ? '' : 's'} before trying again.`,
+    });
+    return;
+  }
+
+  const account = findAccountByIdentifier(identifier);
+  pushSecurityEvent(req, 'password_recovery_attempt', {
+    actorUid: account?.uid,
+    username: account?.username,
+    maskedContact: identifier.includes('@')
+      ? maskContact('email', identifier)
+      : account?.phone
+      ? maskContact('phone', account.phone)
+      : undefined,
+    summary: account
+      ? `Password recovery initiated for @${account.username}`
+      : 'Password recovery initiated for unmatched identifier',
+  });
+
+  const now = Date.now();
+  const hasRealQuestion = Boolean(
+    account &&
+      account.status !== 'suspended' &&
+      account.securityQuestion &&
+      account.securityAnswerHash
+  );
+
+  // Check account-level lockout too
+  if (hasRealQuestion && account) {
+    const accountWait = getActiveLockoutRemainingSec([`uid:${account.uid}`]);
+    if (accountWait > 0) {
+      saveDB();
+      res.status(429).json({
+        error: `This account recovery is temporarily locked. Please wait ${Math.ceil(accountWait / 60)} minute${Math.ceil(accountWait / 60) === 1 ? '' : 's'}.`,
+      });
+      return;
+    }
+  }
+
+  // Invalidate prior unconsumed recovery sessions for the same identifierKey
+  for (const s of db.recoverySessions || []) {
+    if (s.identifierKey === identifierKey && !s.consumed) s.consumed = true;
+  }
+
+  const recoveryQuestion = hasRealQuestion && account?.securityQuestion
+    ? account.securityQuestion
+    : getDeterministicDecoyQuestion(identifierKey);
+
+  const session = {
+    id: `rec_${crypto.randomUUID()}`,
+    uid: hasRealQuestion && account ? account.uid : undefined,
+    identifierKey,
+    isDecoy: !hasRealQuestion,
+    securityQuestion: recoveryQuestion,
+    attempts: 0,
+    maxAttempts: RECOVERY_MAX_FAILED_ATTEMPTS,
+    verified: false,
+    resetTokenHash: undefined as string | undefined,
+    expiresAt: now + RECOVERY_TTL_MS,
+    consumed: false,
+    createdAt: new Date(now).toISOString(),
+  };
+
+  db.recoverySessions = db.recoverySessions || [];
+  db.recoverySessions.push(session);
+  saveDB();
+
   res.json({
     ok: true,
-    message:
-      'If an account matches those details, a password recovery instruction has been recorded. Contact your teenConn admin if you need immediate access.',
+    recoveryRequired: true,
+    recoveryId: session.id,
+    securityQuestion: recoveryQuestion,
+    expiresInSec: Math.floor(RECOVERY_TTL_MS / 1000),
   });
 });
 
-app.get('/api/auth/me', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  if (!user) {
-    res.json({ user: null });
+// Step 2 of Security-Question Password Recovery: Verify answer securely
+app.post('/api/auth/verify-security-answer', recoveryLimiter, (req: Request, res: Response) => {
+  pruneRecoveryState();
+  const recoveryId = String(req.body?.recoveryId || '').trim();
+  const rawAnswer = String(req.body?.answer || '');
+  const answer = normalizeSecurityAnswerInput(rawAnswer);
+
+  if (!recoveryId || answer.length < 1) {
+    res.status(400).json({ error: 'Please enter your security answer.' });
     return;
   }
-  // Return fresh Bearer token so clients always have an active in-memory token too
-  const token = signToken(user.uid);
-  res.json({ user: sanitizeAccount(user, true), token });
+
+  const session = (db.recoverySessions || []).find((s) => s.id === recoveryId);
+  if (!session || session.consumed) {
+    res.status(400).json({ error: 'This recovery session has expired or was already used. Please start again.' });
+    return;
+  }
+
+  const ipKey = `ip:${hashIpForLog(req)}`;
+  const lockKeys = [ipKey, session.identifierKey];
+  if (session.uid) lockKeys.push(`uid:${session.uid}`);
+
+  const lockoutWait = getActiveLockoutRemainingSec(lockKeys);
+  if (lockoutWait > 0) {
+    session.consumed = true;
+    saveDB();
+    res.status(429).json({
+      error: `Too many failed attempts. Please wait ${Math.ceil(lockoutWait / 60)} minute${Math.ceil(lockoutWait / 60) === 1 ? '' : 's'} and try again.`,
+    });
+    return;
+  }
+
+  if (session.expiresAt < Date.now()) {
+    session.consumed = true;
+    saveDB();
+    res.status(400).json({ error: 'This recovery session has expired. Please start again.' });
+    return;
+  }
+  if (session.attempts >= session.maxAttempts) {
+    session.consumed = true;
+    saveDB();
+    res.status(429).json({ error: 'Too many incorrect answers. Please wait 15 minutes and try again.' });
+    return;
+  }
+
+  const account = session.uid ? db.accounts.find((a) => a.uid === session.uid) : undefined;
+  const targetHash =
+    !session.isDecoy && account?.securityAnswerHash ? account.securityAnswerHash : DECOY_ANSWER_HASH;
+
+  // Always run scrypt verification to equalize timing across real & decoy accounts
+  const matched = verifySecretValue(answer, targetHash) && !session.isDecoy && Boolean(account && account.status !== 'suspended');
+
+  if (!matched) {
+    session.attempts += 1;
+    const locked = recordFailedRecoveryLockout(lockKeys);
+    if (locked) session.consumed = true;
+    pushSecurityEvent(req, locked ? 'password_recovery_locked' : 'password_recovery_failed', {
+      actorUid: account?.uid,
+      username: account?.username,
+      summary: locked
+        ? `Recovery locked after repeated failed attempts${account ? ` (@${account.username})` : ''}`
+        : `Failed security answer attempt${account ? ` (@${account.username})` : ''}`,
+    });
+    saveDB();
+    const remaining = Math.max(0, session.maxAttempts - session.attempts);
+    res.status(locked ? 429 : 401).json({
+      error: locked
+        ? 'Too many incorrect answers. Password recovery is temporarily locked for 15 minutes.'
+        : 'The security answer is incorrect. Please try again.',
+      remainingAttempts: remaining,
+    });
+    return;
+  }
+
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  session.verified = true;
+  session.resetTokenHash = hashSecretValue(resetToken);
+  session.expiresAt = Date.now() + RECOVERY_TTL_MS;
+  saveDB();
+
+  res.json({
+    ok: true,
+    recoveryId: session.id,
+    resetToken,
+    message: 'Security answer verified. Enter your new password twice to finish resetting.',
+  });
+});
+
+// Step 3 of Security-Question Password Recovery: Set new password & revoke old sessions
+app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Response) => {
+  pruneRecoveryState();
+  const recoveryId = String(req.body?.recoveryId || '').trim();
+  const resetToken = String(req.body?.resetToken || '').trim();
+  const newPassword = String(req.body?.newPassword || '');
+  const confirmPassword = String(req.body?.confirmPassword || '');
+
+  if (!recoveryId || !resetToken) {
+    res.status(400).json({ error: 'Invalid or expired password recovery session.' });
+    return;
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    res.status(400).json({ error: 'New passwords do not match.' });
+    return;
+  }
+
+  const session = (db.recoverySessions || []).find((s) => s.id === recoveryId);
+  if (!session || session.consumed || !session.verified || !session.resetTokenHash || session.isDecoy || !session.uid) {
+    res.status(400).json({ error: 'This recovery session is invalid or already used.' });
+    return;
+  }
+  if (session.expiresAt < Date.now()) {
+    session.consumed = true;
+    saveDB();
+    res.status(400).json({ error: 'This recovery session has expired. Please start again.' });
+    return;
+  }
+  if (!verifySecretValue(resetToken, session.resetTokenHash)) {
+    session.consumed = true;
+    saveDB();
+    res.status(401).json({ error: 'Invalid recovery token. Please restart password recovery.' });
+    return;
+  }
+
+  const account = db.accounts.find((a) => a.uid === session.uid);
+  if (!account || account.status === 'suspended') {
+    session.consumed = true;
+    saveDB();
+    res.status(404).json({ error: 'Account not available.' });
+    return;
+  }
+
+  // Consume this session and all other open recovery sessions / legacy OTP challenges for this user
+  for (const s of db.recoverySessions || []) {
+    if (s.uid === account.uid) s.consumed = true;
+  }
+  for (const c of db.otpChallenges || []) {
+    if (c.uid === account.uid) c.consumed = true;
+  }
+
+  // Update password & invalidate all previous sessions/cookies
+  account.passwordHash = hashPassword(newPassword);
+  account.tokenVersion = (account.tokenVersion || 0) + 1;
+  account.updatedAt = new Date().toISOString();
+  revokeAllUserSessions(account.uid);
+
+  // Clear temporary recovery lockouts for this account
+  clearRecoveryLockouts([`uid:${account.uid}`, session.identifierKey]);
+
+  pushSecurityEvent(req, 'password_reset_completed', {
+    actorUid: account.uid,
+    username: account.username,
+    summary: `Password reset completed via security question for @${account.username}`,
+  });
+  saveDB();
+
+  clearSessionCookie(res, req);
+  logEvent('info', 'password_reset_completed', { uid: account.uid, username: account.username });
+  res.json({
+    ok: true,
+    message: 'Your password has been reset successfully. You can now log in with your new password.',
+  });
+});
+
+// Set or update security question for signed-in users (requires current password)
+app.post('/api/auth/security-question', requireAuth, authLimiter, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  const currentPassword = String(req.body?.currentPassword || '');
+  const securityQuestion = String(req.body?.securityQuestion || '').trim();
+  const normalizedAnswer = normalizeSecurityAnswerInput(String(req.body?.securityAnswer || ''));
+
+  if (!verifyPassword(currentPassword, user.passwordHash)) {
+    res.status(400).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+  if (!SECURITY_QUESTION_SET.has(securityQuestion)) {
+    res.status(400).json({ error: 'Please select one of the listed security questions.' });
+    return;
+  }
+  if (normalizedAnswer.length < 2 || normalizedAnswer.length > 120) {
+    res.status(400).json({ error: 'Security answer must be between 2 and 120 characters.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  user.securityQuestion = securityQuestion;
+  user.securityAnswerHash = hashSecretValue(normalizedAnswer);
+  user.securityQuestionUpdatedAt = now;
+  user.updatedAt = now;
+  pushSecurityEvent(req, 'security_question_updated', {
+    actorUid: user.uid,
+    username: user.username,
+    summary: `Security question updated for @${user.username}`,
+  });
+  saveDB();
+
+  res.json({ ok: true, user: sanitizeAccount(user, true) });
+});
+
+app.post('/api/auth/claim-admin', requireAuth, authLimiter, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  const configuredSecret = (process.env.ADMIN_BOOTSTRAP_SECRET || '').trim();
+  if (!configuredSecret) {
+    res.status(503).json({
+      error: 'Admin bootstrap is disabled. Set ADMIN_BOOTSTRAP_SECRET on the server to claim super_admin access.',
+    });
+    return;
+  }
+  const provided = String(req.body?.secret || '').trim();
+  if (!provided || !timingSafeStringEqual(provided, configuredSecret)) {
+    logEvent('warn', 'admin_claim_rejected', { uid: user.uid });
+    res.status(403).json({ error: 'Invalid admin bootstrap secret.' });
+    return;
+  }
+  user.role = 'super_admin';
+  user.isVerified = true;
+  user.updatedAt = new Date().toISOString();
+  pushAudit(user, 'Claimed super_admin via ADMIN_BOOTSTRAP_SECRET', 'admin_role', user.uid, `@${user.username}`);
+  saveDB();
+  logEvent('info', 'admin_role_claimed', { uid: user.uid });
+  res.json({ ok: true, user: sanitizeAccount(user, true) });
+});
+
+app.post('/api/auth/ws-ticket', requireAuth, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  res.json({ ticket: issueWsTicket(user.uid), expiresInSec: 60 });
+});
+
+app.get('/api/auth/me', (req: Request, res: Response) => {
+  const ctx = getSessionContext(req);
+  if (!ctx) {
+    res.json({ user: null, locked: false, session: null });
+    return;
+  }
+  const { user, session } = ctx;
+  const cfg = getSessionConfig();
+  const isLocked = Boolean(session?.locked);
+  const ttlMs = session
+    ? session.rememberMe
+      ? cfg.rememberMeDays * 24 * 3600 * 1000
+      : session.inactivityLimitMs
+    : cfg.rememberMeDays * 24 * 3600 * 1000;
+  const token = signToken(user.uid, user.tokenVersion || 0, session?.id, ttlMs);
+  if (session && !session.requirePasswordNextTime && !isLocked) {
+    setSessionCookie(res, token, req, Math.floor(ttlMs / 1000));
+  }
+  if (isLocked) {
+    res.json({
+      user: {
+        uid: user.uid,
+        displayName: user.displayName,
+        username: user.username,
+        photoUrl: user.photoUrl || '',
+        role: user.role,
+      },
+      locked: true,
+      session: session ? sanitizeSession(session, session.id) : null,
+      token,
+    });
+    return;
+  }
+  res.json({
+    user: sanitizeAccount(user, true),
+    locked: false,
+    session: session ? sanitizeSession(session, session.id) : null,
+    token,
+  });
+});
+
+app.get('/api/auth/sessions', requireAuth, (req: Request, res: Response) => {
+  pruneSessions();
+  const user = (req as any).user as StoredAccount;
+  const current = (req as any).session as SessionRecord | null;
+  const list = (db.sessions || [])
+    .filter((s) => s.uid === user.uid && !s.revokedAt && s.expiresAt > Date.now())
+    .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+    .map((s) => sanitizeSession(s, current?.id));
+  res.json({
+    sessions: list,
+    policy: getSessionConfig(),
+  });
+});
+
+app.delete('/api/auth/sessions/:id', requireAuth, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  const current = (req as any).session as SessionRecord | null;
+  const target = (db.sessions || []).find((s) => s.id === req.params.id && s.uid === user.uid && !s.revokedAt);
+  if (!target) {
+    res.status(404).json({ error: 'Session not found.' });
+    return;
+  }
+  target.revokedAt = new Date().toISOString();
+  saveDB();
+  const signedOutCurrent = Boolean(current && current.id === target.id);
+  if (signedOutCurrent) clearSessionCookie(res, req);
+  res.json({ ok: true, signedOutCurrent });
+});
+
+app.post('/api/auth/sessions/revoke-others', requireAuth, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  const current = (req as any).session as SessionRecord | null;
+  let revokedCount = 0;
+  const nowIso = new Date().toISOString();
+  for (const s of db.sessions || []) {
+    if (s.uid === user.uid && !s.revokedAt && s.id !== current?.id) {
+      s.revokedAt = nowIso;
+      revokedCount += 1;
+    }
+  }
+  saveDB();
+  res.json({ ok: true, revokedCount });
+});
+
+app.post('/api/auth/lock', (req: Request, res: Response) => {
+  const ctx = getSessionContext(req);
+  if (!ctx) {
+    res.status(401).json({ error: 'Not signed in.' });
+    return;
+  }
+  if (!ctx.session) {
+    const { session, token, cookieMaxAgeSec } = createUserSession(ctx.user, req, { rememberMe: true });
+    session.locked = true;
+    saveDB();
+    setSessionCookie(res, token, req, cookieMaxAgeSec);
+    res.json({ ok: true, locked: true, token, session: sanitizeSession(session, session.id) });
+    return;
+  }
+  ctx.session.locked = true;
+  saveDB();
+  res.json({ ok: true, locked: true, session: sanitizeSession(ctx.session, ctx.session.id) });
+});
+
+app.post('/api/auth/unlock', authLimiter, (req: Request, res: Response) => {
+  const ctx = getSessionContext(req);
+  if (!ctx) {
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
+    return;
+  }
+  const password = String(req.body?.password || '');
+  if (!password || !verifyPassword(password, ctx.user.passwordHash)) {
+    res.status(401).json({ error: 'Incorrect password.' });
+    return;
+  }
+  if (ctx.session) {
+    ctx.session.locked = false;
+    ctx.session.lastActiveAt = Date.now();
+    const cfg = getSessionConfig();
+    ctx.session.expiresAt =
+      Date.now() + (ctx.session.rememberMe ? cfg.rememberMeDays * 24 * 3600 * 1000 : ctx.session.inactivityLimitMs);
+  }
+  saveDB();
+  const cfg = getSessionConfig();
+  const ttlMs = ctx.session
+    ? ctx.session.rememberMe
+      ? cfg.rememberMeDays * 24 * 3600 * 1000
+      : ctx.session.inactivityLimitMs
+    : cfg.rememberMeDays * 24 * 3600 * 1000;
+  const token = signToken(ctx.user.uid, ctx.user.tokenVersion || 0, ctx.session?.id, ttlMs);
+  setSessionCookie(res, token, req, ctx.session?.requirePasswordNextTime ? null : Math.floor(ttlMs / 1000));
+  res.json({
+    ok: true,
+    locked: false,
+    token,
+    user: sanitizeAccount(ctx.user, true),
+    session: ctx.session ? sanitizeSession(ctx.session, ctx.session.id) : null,
+  });
+});
+
+app.patch('/api/auth/session-preferences', requireAuth, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  const current = (req as any).session as SessionRecord | null;
+  const cfg = getSessionConfig();
+  const b = req.body || {};
+  if (current) {
+    if (typeof b.requirePasswordNextTime === 'boolean') {
+      current.requirePasswordNextTime = b.requirePasswordNextTime;
+      if (b.requirePasswordNextTime) {
+        current.rememberMe = false;
+        current.inactivityLimitMs = cfg.inactivityHours * 3600 * 1000;
+        current.expiresAt = Date.now() + current.inactivityLimitMs;
+      }
+    }
+    if (typeof b.rememberMe === 'boolean' && !current.requirePasswordNextTime) {
+      current.rememberMe = cfg.allowPersistentLogin && b.rememberMe;
+      current.expiresAt =
+        Date.now() + (current.rememberMe ? cfg.rememberMeDays * 24 * 3600 * 1000 : current.inactivityLimitMs);
+    }
+    const ttlMs = current.rememberMe ? cfg.rememberMeDays * 24 * 3600 * 1000 : current.inactivityLimitMs;
+    const token = signToken(user.uid, user.tokenVersion || 0, current.id, ttlMs);
+    setSessionCookie(res, token, req, current.requirePasswordNextTime ? null : Math.floor(ttlMs / 1000));
+    saveDB();
+    res.json({ ok: true, session: sanitizeSession(current, current.id), token });
+    return;
+  }
+  res.json({ ok: true, session: null });
+});
+
+app.post('/api/auth/personalization/reset', requireAuth, (req: Request, res: Response) => {
+  const user = (req as any).user as StoredAccount;
+  user.engagementSignals = {
+    likedCategories: {},
+    likedAuthorIds: {},
+    watchedReelCategories: {},
+    savedCategories: {},
+    sharedCategories: {},
+    hiddenIds: [],
+  };
+  saveDB();
+  res.json({ ok: true });
 });
 
 app.patch('/api/auth/profile', requireAuth, (req: Request, res: Response) => {
@@ -704,8 +2026,35 @@ app.patch('/api/auth/profile', requireAuth, (req: Request, res: Response) => {
     else if (/^https?:\/\//i.test(trimmed)) user.link = trimmed;
     else if (/^[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) user.link = `https://${trimmed}`;
   }
-  if (typeof b.email === 'string') user.email = b.email.trim().toLowerCase().slice(0, 150);
-  if (typeof b.phone === 'string') user.phone = b.phone.replace(/[^\d+]/g, '').slice(0, 40);
+  if (typeof b.firstName === 'string' && b.firstName.trim()) user.firstName = b.firstName.trim().slice(0, 40);
+  if (typeof b.lastName === 'string' && b.lastName.trim()) user.lastName = b.lastName.trim().slice(0, 40);
+  if (typeof b.email === 'string') {
+    const nextEmail = normalizeEmailInput(b.email).slice(0, 150);
+    if (nextEmail && nextEmail !== (user.email ? normalizeEmailInput(user.email) : '')) {
+      if (db.accounts.some((a) => a.email && normalizeEmailInput(a.email) === nextEmail && a.uid !== user.uid)) {
+        res.status(409).json({ error: 'This email address is already registered.', field: 'email' });
+        return;
+      }
+      user.email = nextEmail;
+    }
+  }
+  if (typeof b.phone === 'string') {
+    const nextPhone = normalizePhoneInput(b.phone).slice(0, 40);
+    const digits = nextPhone.replace(/\+/g, '');
+    if (digits.length >= 7 && nextPhone !== (user.phone ? normalizePhoneInput(user.phone) : '')) {
+      if (
+        db.accounts.some((a) => {
+          if (a.uid === user.uid || !a.phone) return false;
+          const ep = normalizePhoneInput(a.phone);
+          return ep === nextPhone || ep.replace(/\+/g, '') === digits;
+        })
+      ) {
+        res.status(409).json({ error: 'This phone number is already associated with another account.', field: 'phone' });
+        return;
+      }
+      user.phone = nextPhone;
+    }
+  }
   if (typeof b.birthDate === 'string' && b.birthDate.length >= 8) user.birthDate = b.birthDate.slice(0, 20);
   if (typeof broadLocation === 'string') user.broadLocation = broadLocation.trim().slice(0, 60);
   if (typeof isPrivate === 'boolean') user.isPrivate = isPrivate;
@@ -714,7 +2063,7 @@ app.patch('/api/auth/profile', requireAuth, (req: Request, res: Response) => {
   if (typeof b.heardFrom === 'string') user.heardFrom = b.heardFrom.slice(0, 80);
   if (typeof b.accountType === 'string') user.accountType = b.accountType.slice(0, 40);
   if (typeof b.onboardingDone === 'boolean') user.onboardingDone = b.onboardingDone;
-  if (typeof photoUrl === 'string') user.photoUrl = photoUrl.slice(0, 600);
+  if (typeof photoUrl === 'string' && isSafeHttpOrRelativeUrl(photoUrl)) user.photoUrl = photoUrl.slice(0, 600);
   if (typeof contactsSynced === 'boolean') user.contactsSynced = contactsSynced;
   if (Array.isArray(b.blockedIds)) user.blockedIds = b.blockedIds.slice(0, 200).map(String);
   if (Array.isArray(b.restrictedIds)) user.restrictedIds = b.restrictedIds.slice(0, 200).map(String);
@@ -724,6 +2073,8 @@ app.patch('/api/auth/profile', requireAuth, (req: Request, res: Response) => {
   if (['everyone', 'friends', 'nobody'].includes(b.showActiveStatus)) user.showActiveStatus = b.showActiveStatus;
   if (['everyone', 'friends', 'nobody'].includes(b.showReadReceipts)) user.showReadReceipts = b.showReadReceipts;
   if (['everyone', 'friends', 'nobody'].includes(b.showTypingIndicator)) user.showTypingIndicator = b.showTypingIndicator;
+  if (typeof b.storyArchiveEnabled === 'boolean') user.storyArchiveEnabled = b.storyArchiveEnabled;
+  if (typeof b.personalizationEnabled === 'boolean') user.personalizationEnabled = b.personalizationEnabled;
   if (b.notificationPrefs && typeof b.notificationPrefs === 'object') {
     user.notificationPrefs = { ...(user.notificationPrefs || {}), ...b.notificationPrefs };
   }
@@ -845,9 +2196,13 @@ app.post('/api/auth/change-password', requireAuth, (req: Request, res: Response)
     return;
   }
   user.passwordHash = hashPassword(newPassword);
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
   user.updatedAt = new Date().toISOString();
+  revokeAllUserSessions(user.uid);
+  const { session, token, cookieMaxAgeSec } = createUserSession(user, req, { rememberMe: true });
   saveDB();
-  res.json({ ok: true });
+  setSessionCookie(res, token, req, cookieMaxAgeSec);
+  res.json({ ok: true, token, session: sanitizeSession(session, session.id) });
 });
 
 app.post('/api/auth/birthday-gift', requireAuth, (req: Request, res: Response) => {
@@ -912,8 +2267,6 @@ const ALLOWED_MIME_EXT: Record<string, string> = {
   'audio/x-m4a': '.m4a',
   'audio/wav': '.wav',
   'application/pdf': '.pdf',
-  'text/plain': '.txt',
-  'application/json': '.json',
 };
 
 const uploadSchema = z.object({
@@ -921,7 +2274,7 @@ const uploadSchema = z.object({
   dataBase64: z.string().min(10).max(13_000_000),
 });
 
-app.post('/api/upload', (req: Request, res: Response) => {
+app.post('/api/upload', requireAuth, uploadLimiter, (req: Request, res: Response) => {
   const parsed = uploadSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid upload payload.' });
@@ -930,7 +2283,7 @@ app.post('/api/upload', (req: Request, res: Response) => {
   const baseMime = parsed.data.mimeType.toLowerCase().split(';')[0].trim();
   const ext = ALLOWED_MIME_EXT[baseMime];
   if (!ext) {
-    res.status(415).json({ error: 'Unsupported file format.' });
+    res.status(415).json({ error: 'Unsupported file format. Only images, videos, audio, and PDFs are allowed.' });
     return;
   }
   try {
@@ -940,6 +2293,10 @@ app.post('/api/upload', (req: Request, res: Response) => {
       res.status(413).json({ error: 'File must be smaller than 9 MB.' });
       return;
     }
+    if (!verifyFileSignature(baseMime, buffer)) {
+      res.status(415).json({ error: 'File content does not match the declared media type.' });
+      return;
+    }
     const fileName = `${crypto.randomUUID()}${ext}`;
     const targetPath = path.resolve(UPLOADS_DIR, fileName);
     if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
@@ -947,14 +2304,32 @@ app.post('/api/upload', (req: Request, res: Response) => {
       return;
     }
     fs.writeFileSync(targetPath, buffer);
-    res.json({ url: `/uploads/${fileName}`, mimeType: parsed.data.mimeType, size: buffer.length });
+    res.json({ url: `/uploads/${fileName}`, mimeType: baseMime, size: buffer.length });
   } catch (err) {
-    console.error('Upload error:', err);
+    logEvent('error', 'upload_failed', { reason: (err as Error)?.message });
     res.status(500).json({ error: 'Failed to save media.' });
   }
 });
 
-app.use('/uploads', express.static(UPLOADS_DIR, { dotfiles: 'deny', index: false, fallthrough: false }));
+app.use(
+  '/uploads',
+  express.static(UPLOADS_DIR, {
+    dotfiles: 'deny',
+    index: false,
+    fallthrough: true,
+    setHeaders: (res, filePath) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (filePath.toLowerCase().endsWith('.pdf')) {
+        res.setHeader('Content-Disposition', 'attachment');
+        res.setHeader('Content-Security-Policy', 'sandbox');
+      }
+    },
+  })
+);
+app.use('/uploads', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(404).json({ error: 'Uploaded file not found.' });
+});
 
 // ------------------------------------------------------------
 // Real Music Search Proxy (iTunes Search API — 30s audio previews!)
@@ -1073,7 +2448,7 @@ app.get('/api/settings', (_req: Request, res: Response) => {
 app.put('/api/settings', requireAdmin, (req: Request, res: Response) => {
   const user = (req as any).user as StoredAccount;
   const b = req.body || {};
-  db.settings = {
+  const nextSettings: Record<string, any> = {
     ...db.settings,
     ...(typeof b.appName === 'string' ? { appName: b.appName.slice(0, 40) } : {}),
     ...(typeof b.tagline === 'string' ? { tagline: b.tagline.slice(0, 120) } : {}),
@@ -1086,12 +2461,76 @@ app.put('/api/settings', requireAdmin, (req: Request, res: Response) => {
     ...(typeof b.maintenanceMode === 'boolean' ? { maintenanceMode: b.maintenanceMode } : {}),
     ...(typeof b.announcementBanner === 'string' ? { announcementBanner: b.announcementBanner.slice(0, 280) } : {}),
     ...(typeof b.cookieNoticeText === 'string' ? { cookieNoticeText: b.cookieNoticeText.slice(0, 400) } : {}),
+    ...(typeof b.appVersion === 'string' ? { appVersion: b.appVersion.trim().slice(0, 24) } : {}),
+    ...(typeof b.releaseNotes === 'string' ? { releaseNotes: b.releaseNotes.trim().slice(0, 600) } : {}),
+    ...(typeof b.publicAppUrl === 'string' && /^https?:\/\//i.test(b.publicAppUrl.trim())
+      ? { publicAppUrl: b.publicAppUrl.trim().slice(0, 300) }
+      : {}),
     ...(Array.isArray(b.hiddenModules) ? { hiddenModules: b.hiddenModules } : {}),
     ...(b.moduleLabels && typeof b.moduleLabels === 'object' ? { moduleLabels: b.moduleLabels } : {}),
     ...(b.vibeRules && typeof b.vibeRules === 'object' ? { vibeRules: b.vibeRules } : {}),
+    ...(b.sessionConfig && typeof b.sessionConfig === 'object'
+      ? {
+          sessionConfig: {
+            ...DEFAULT_SETTINGS.sessionConfig,
+            ...(db.settings.sessionConfig || {}),
+            inactivityHours: Math.max(1, Math.min(72, Number(b.sessionConfig.inactivityHours) || 5)),
+            rememberMeDays: Math.max(1, Math.min(60, Number(b.sessionConfig.rememberMeDays) || 14)),
+            allowPersistentLogin: b.sessionConfig.allowPersistentLogin !== false,
+          },
+        }
+      : {}),
+    ...(b.storageConfig && typeof b.storageConfig === 'object'
+      ? {
+          storageConfig: {
+            ...DEFAULT_SETTINGS.storageConfig,
+            ...(db.settings.storageConfig || {}),
+            storyExpiryHours: Math.max(1, Math.min(168, Number(b.storageConfig.storyExpiryHours) || 24)),
+            defaultStoryArchiveEnabled: b.storageConfig.defaultStoryArchiveEnabled !== false,
+            maxUploadMb: Math.max(1, Math.min(100, Number(b.storageConfig.maxUploadMb) || 25)),
+          },
+        }
+      : {}),
+    ...(b.searchConfig && typeof b.searchConfig === 'object'
+      ? {
+          searchConfig: {
+            ...DEFAULT_SETTINGS.searchConfig,
+            ...(db.settings.searchConfig || {}),
+            enabled: b.searchConfig.enabled !== false,
+            includeBioAndInterests: b.searchConfig.includeBioAndInterests !== false,
+            includeStories: b.searchConfig.includeStories !== false,
+            includeGroups: b.searchConfig.includeGroups !== false,
+          },
+        }
+      : {}),
+    ...(b.recommendationConfig && typeof b.recommendationConfig === 'object'
+      ? {
+          recommendationConfig: {
+            ...DEFAULT_SETTINGS.recommendationConfig,
+            ...(db.settings.recommendationConfig || {}),
+            enabled: b.recommendationConfig.enabled !== false,
+            boostInterests: b.recommendationConfig.boostInterests !== false,
+            boostFollowing: b.recommendationConfig.boostFollowing !== false,
+            boostEngagement: b.recommendationConfig.boostEngagement !== false,
+            boostTrending: b.recommendationConfig.boostTrending !== false,
+          },
+        }
+      : {}),
+    ...(b.pwaConfig && typeof b.pwaConfig === 'object'
+      ? {
+          pwaConfig: {
+            ...DEFAULT_SETTINGS.pwaConfig,
+            ...(db.settings.pwaConfig || {}),
+            autoCheckIntervalMinutes: Math.max(1, Math.min(120, Number(b.pwaConfig.autoCheckIntervalMinutes) || 15)),
+            autoUpdatePrompt: b.pwaConfig.autoUpdatePrompt !== false,
+            allowShare: b.pwaConfig.allowShare !== false,
+          },
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
-  pushAudit(user, 'Updated platform settings', 'platformSettings', 'global', `Color=${db.settings.primaryColor}`);
+  db.settings = nextSettings;
+  pushAudit(user, 'Updated platform settings', 'platformSettings', 'global', `Version=${db.settings.appVersion}, Color=${db.settings.primaryColor}`);
   saveDB();
   res.json({ settings: db.settings });
 });
@@ -1506,6 +2945,62 @@ app.delete('/api/posts/:id', requireAuth, (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
+function ensureEngagementSignals(acc: StoredAccount) {
+  if (!acc.engagementSignals || typeof acc.engagementSignals !== 'object') {
+    acc.engagementSignals = {
+      likedCategories: {},
+      likedAuthorIds: {},
+      watchedReelCategories: {},
+      savedCategories: {},
+      sharedCategories: {},
+      hiddenIds: [],
+    };
+  }
+  return acc.engagementSignals;
+}
+
+function recordEngagement(
+  acc: StoredAccount,
+  kind: 'like' | 'save' | 'comment' | 'repost' | 'watch',
+  opts: { category?: string; authorId?: string; weight?: number }
+) {
+  if (acc.personalizationEnabled === false) return;
+  const sig = ensureEngagementSignals(acc);
+  const w = Math.max(0.2, Math.min(10, Number(opts.weight ?? 1)));
+  const cat = String(opts.category || '').trim().toLowerCase();
+  if (cat) {
+    const map =
+      kind === 'save'
+        ? sig.savedCategories
+        : kind === 'repost'
+        ? sig.sharedCategories
+        : kind === 'watch'
+        ? sig.watchedReelCategories
+        : sig.likedCategories;
+    map[cat] = Math.round(((map[cat] || 0) + w) * 10) / 10;
+  }
+  if (opts.authorId && opts.authorId !== acc.uid && (kind === 'like' || kind === 'comment' || kind === 'repost')) {
+    sig.likedAuthorIds[opts.authorId] = Math.round(((sig.likedAuthorIds[opts.authorId] || 0) + w) * 10) / 10;
+  }
+}
+
+function isBlockedBetween(uidA: string, uidB: string): boolean {
+  if (!uidA || !uidB || uidA === uidB) return false;
+  const a = db.accounts.find((x) => x.uid === uidA);
+  const b = db.accounts.find((x) => x.uid === uidB);
+  return Boolean(a?.blockedIds?.includes(uidB) || b?.blockedIds?.includes(uidA));
+}
+
+function canViewAuthorContent(viewer: StoredAccount, author: StoredAccount | undefined): boolean {
+  if (!author || author.status === 'suspended' || author.deactivated) return false;
+  if (viewer.uid === author.uid || isAdminUser(viewer)) return true;
+  if (isBlockedBetween(viewer.uid, author.uid)) return false;
+  if (author.isPrivate) {
+    return db.follows.some((f) => f.followerId === viewer.uid && f.targetId === author.uid);
+  }
+  return true;
+}
+
 app.post('/api/posts/:id/like', requireAuth, (req: Request, res: Response) => {
   const me = (req as any).user as StoredAccount;
   const post = db.posts.find((p) => p.id === req.params.id);
@@ -1520,6 +3015,7 @@ app.post('/api/posts/:id/like', requireAuth, (req: Request, res: Response) => {
     post.likedBy.push(me.uid);
     post.likesCount += 1;
     liked = true;
+    recordEngagement(me, 'like', { category: post.category, authorId: post.authorId, weight: 1.5 });
     pushNotification(post.authorId, me, 'like', `${me.displayName} liked your post.`, post.id);
   }
   saveDB();
@@ -1568,6 +3064,7 @@ app.post('/api/posts/:id/save', requireAuth, (req: Request, res: Response) => {
     post.savedBy.push(me.uid);
     post.savesCount += 1;
     saved = true;
+    recordEngagement(me, 'save', { category: post.category, authorId: post.authorId, weight: 2.5 });
   }
   saveDB();
   res.json({ saved, savesCount: post.savesCount });
@@ -1597,6 +3094,7 @@ app.post('/api/posts/:id/comment', requireAuth, (req: Request, res: Response) =>
   post.comments = post.comments || [];
   post.comments.push(comment);
   post.commentsCount = post.comments.length;
+  recordEngagement(me, 'comment', { category: post.category, authorId: post.authorId, weight: 2 });
   addVibe(me.uid, 'conversations', db.settings?.vibeRules?.comment ?? 2);
   pushNotification(post.authorId, me, 'comment', `${me.displayName} ${parentId ? 'replied to a comment' : 'commented'} on your post.`, post.id);
   saveDB();
@@ -1650,15 +3148,75 @@ app.post('/api/posts/:id/repost', requireAuth, (req: Request, res: Response) => 
   };
   orig.repostsCount = (orig.repostsCount || 0) + 1;
   db.posts.unshift(repost);
+  recordEngagement(me, 'repost', { category: orig.category, authorId: orig.authorId, weight: 3 });
   addVibe(me.uid, 'social', 2);
   saveDB();
   res.status(201).json({ post: repost, repostsCount: orig.repostsCount });
 });
 
+app.post('/api/reels/:id/watch', requireAuth, (req: Request, res: Response) => {
+  const me = (req as any).user as StoredAccount;
+  const post = db.posts.find((p) => p.id === req.params.id && p.kind === 'reel');
+  if (!post) return void res.status(404).json({ error: 'Reel not found.' });
+  const durationSec = Math.max(0, Math.min(300, Number(req.body?.durationSec) || 0));
+  if (durationSec >= 3) {
+    const weight = Math.min(4, Math.round((durationSec / 10) * 10) / 10);
+    recordEngagement(me, 'watch', { category: post.category, authorId: post.authorId, weight });
+    saveDB();
+  }
+  res.json({ ok: true });
+});
+
 // ------------------------------------------------------------
-// Stories (8s auto-advance + Viewers Tracking + Story Comments!)
+// Stories (8s auto-advance + Viewers Tracking + Story Archive!)
 // ------------------------------------------------------------
+function enrichStoryForViewer(s: Record<string, any>, me: StoredAccount) {
+  const authorAcc = db.accounts.find((a) => a.uid === s.authorId);
+  return {
+    ...s,
+    authorPhotoUrl: authorAcc ? authorAcc.photoUrl || '' : s.authorPhotoUrl,
+    authorName: authorAcc ? authorAcc.displayName : s.authorName,
+    authorUsername: authorAcc ? authorAcc.username : s.authorUsername,
+    authorVibeScore: authorAcc?.vibeScore || 0,
+    authorIsVerified: Boolean(authorAcc?.isVerified),
+    viewers:
+      s.authorId === me.uid || isAdminUser(me)
+        ? (s.viewers || []).map((v: any) => {
+            const vAcc = db.accounts.find((a) => a.uid === v.uid);
+            return vAcc ? { ...v, photoUrl: vAcc.photoUrl || '', displayName: vAcc.displayName, username: vAcc.username } : v;
+          })
+        : [],
+    viewersCount: (s.viewers || []).length,
+    comments: (s.comments || []).map((c: any) => {
+      const cAcc = db.accounts.find((a) => a.uid === c.authorId);
+      return cAcc ? { ...c, authorPhotoUrl: cAcc.photoUrl || '', authorName: cAcc.displayName, authorUsername: cAcc.username } : c;
+    }),
+    hasViewed: (s.viewers || []).some((v: any) => v.uid === me.uid),
+    isExpired: new Date(s.expiresAt).getTime() <= Date.now(),
+  };
+}
+
+function autoArchiveExpiredStories() {
+  const now = Date.now();
+  let changed = false;
+  for (const s of db.stories) {
+    if (s.status === 'active' && new Date(s.expiresAt).getTime() <= now) {
+      const author = db.accounts.find((a) => a.uid === s.authorId);
+      const keepArchive = author
+        ? author.storyArchiveEnabled !== false
+        : db.settings?.storageConfig?.defaultStoryArchiveEnabled !== false;
+      if (keepArchive) {
+        s.status = 'archived';
+        s.archivedAt = s.archivedAt || new Date(now).toISOString();
+        changed = true;
+      }
+    }
+  }
+  if (changed) saveDB();
+}
+
 app.get('/api/stories', requireAuth, (req: Request, res: Response) => {
+  autoArchiveExpiredStories();
   const me = (req as any).user as StoredAccount;
   const includeEnded = req.query.includeEnded === '1';
   const authorFilter = typeof req.query.authorId === 'string' ? req.query.authorId : '';
@@ -1666,34 +3224,41 @@ app.get('/api/stories', requireAuth, (req: Request, res: Response) => {
   const list = db.stories.filter((s) => {
     if (s.status === 'removed') return false;
     if (authorFilter && s.authorId !== authorFilter) return false;
-    if (includeEnded) return new Date(s.expiresAt).getTime() <= now || s.status === 'archived';
+    const author = db.accounts.find((a) => a.uid === s.authorId);
+    if (!canViewAuthorContent(me, author)) return false;
+    if (includeEnded) {
+      // Only allow owner or admin to view archived/expired stories
+      if (s.authorId !== me.uid && !isAdminUser(me)) return false;
+      return new Date(s.expiresAt).getTime() <= now || s.status === 'archived';
+    }
     return s.status === 'active' && new Date(s.expiresAt).getTime() > now;
   });
-  const safe = list.map((s) => {
-    const authorAcc = db.accounts.find((a) => a.uid === s.authorId);
-    return {
-      ...s,
-      authorPhotoUrl: authorAcc ? authorAcc.photoUrl || '' : s.authorPhotoUrl,
-      authorName: authorAcc ? authorAcc.displayName : s.authorName,
-      authorUsername: authorAcc ? authorAcc.username : s.authorUsername,
-      authorVibeScore: authorAcc?.vibeScore || 0,
-      authorIsVerified: Boolean(authorAcc?.isVerified),
-      viewers:
-        s.authorId === me.uid || isAdminUser(me)
-          ? (s.viewers || []).map((v: any) => {
-              const vAcc = db.accounts.find((a) => a.uid === v.uid);
-              return vAcc ? { ...v, photoUrl: vAcc.photoUrl || '', displayName: vAcc.displayName, username: vAcc.username } : v;
-            })
-          : [],
-      viewersCount: (s.viewers || []).length,
-      comments: (s.comments || []).map((c: any) => {
-        const cAcc = db.accounts.find((a) => a.uid === c.authorId);
-        return cAcc ? { ...c, authorPhotoUrl: cAcc.photoUrl || '', authorName: cAcc.displayName, authorUsername: cAcc.username } : c;
-      }),
-      hasViewed: (s.viewers || []).some((v: any) => v.uid === me.uid),
-    };
-  });
-  res.json({ stories: safe });
+  res.json({ stories: list.map((s) => enrichStoryForViewer(s, me)) });
+});
+
+app.get('/api/stories/archive', requireAuth, (req: Request, res: Response) => {
+  autoArchiveExpiredStories();
+  const me = (req as any).user as StoredAccount;
+  const list = db.stories
+    .filter((s) => s.authorId === me.uid && s.status !== 'removed' && (s.status === 'archived' || new Date(s.expiresAt).getTime() <= Date.now()))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  res.json({ stories: list.map((s) => enrichStoryForViewer(s, me)) });
+});
+
+app.patch('/api/stories/:id/archive', requireAuth, (req: Request, res: Response) => {
+  const me = (req as any).user as StoredAccount;
+  const story = db.stories.find((s) => s.id === req.params.id);
+  if (!story || story.status === 'removed') return void res.status(404).json({ error: 'Story not found.' });
+  if (story.authorId !== me.uid && !isAdminUser(me)) return void res.status(403).json({ error: 'Not allowed.' });
+  const wantArchived = typeof req.body?.archived === 'boolean' ? req.body.archived : story.status !== 'archived';
+  if (!wantArchived && new Date(story.expiresAt).getTime() <= Date.now()) {
+    res.status(400).json({ error: 'This story has already passed its 24-hour window and stays safely in your archive.' });
+    return;
+  }
+  story.status = wantArchived ? 'archived' : 'active';
+  if (wantArchived) story.archivedAt = new Date().toISOString();
+  saveDB();
+  res.json({ story: enrichStoryForViewer(story, me) });
 });
 
 const DAILY_DROP_THEMES = [
@@ -1773,7 +3338,9 @@ app.post('/api/stories', requireAuth, (req: Request, res: Response) => {
     reactionsCount: 0,
     viewers: [] as any[],
     comments: [] as any[],
-    expiresAt: new Date(now.getTime() + 24 * 3600 * 1000).toISOString(),
+    expiresAt: new Date(
+      now.getTime() + Math.max(1, Math.min(168, Number(db.settings?.storageConfig?.storyExpiryHours) || 24)) * 3600 * 1000
+    ).toISOString(),
     createdAt: now.toISOString(),
   };
   db.stories.unshift(story);
@@ -2216,7 +3783,7 @@ app.patch('/api/live-sessions/:id', requireAuth, (req, res) => {
   const s = db.liveSessions.find((x) => x.id === req.params.id);
   if (!s) return void res.status(404).json({ error: 'Not found.' });
   if (s.hostId !== me.uid && !isAdminUser(me)) return void res.status(403).json({ error: 'Not allowed.' });
-  if (req.body?.status) s.status = req.body.status;
+  if (['live', 'scheduled', 'ended'].includes(req.body?.status)) s.status = req.body.status;
   saveDB();
   res.json({ session: s });
 });
@@ -2657,7 +4224,17 @@ app.post('/api/notifications/:id/read', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/communities', requireAuth, (_req, res) => res.json({ communities: db.communities }));
+app.get('/api/communities', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const visible = db.communities.filter(
+    (c) =>
+      !c.isPrivate ||
+      c.creatorId === me.uid ||
+      (Array.isArray(c.memberIds) && c.memberIds.includes(me.uid)) ||
+      isAdminUser(me)
+  );
+  res.json({ communities: visible });
+});
 app.post('/api/communities', requireAuth, (req, res) => {
   const me = (req as any).user as StoredAccount;
   const c = {
@@ -3034,21 +4611,35 @@ app.post('/api/games/reward', requireAuth, (req, res) => {
     else pts = 0;
   }
 
-  // Cooldown anti-spam (max 1 reward every 15 seconds)
-  if (now - lastMs < 15_000) {
+  // Cooldown anti-spam (max 1 reward every 15 seconds) + daily cap (max 150 game vibe/day)
+  const todayKey = new Date().toISOString().slice(0, 10);
+  if (me.dailyGameVibeDate !== todayKey) {
+    me.dailyGameVibeDate = todayKey;
+    me.dailyGameVibePts = 0;
+  }
+  const remainingDaily = Math.max(0, 150 - (me.dailyGameVibePts || 0));
+  if (now - lastMs < 15_000 || (pts > 0 && remainingDaily === 0)) {
     me.gameStats = stats;
     saveDB();
-    return void res.json({ awarded: 0, vibeScore: me.vibeScore || 0, gameStats: stats, cooldown: true });
+    return void res.json({
+      awarded: 0,
+      vibeScore: me.vibeScore || 0,
+      gameStats: stats,
+      cooldown: now - lastMs < 15_000,
+      dailyCapReached: remainingDaily === 0,
+    });
   }
 
+  const awarded = Math.min(pts, remainingDaily);
   stats.gamesPlayed += 1;
-  stats.gameVibeEarned += pts;
+  stats.gameVibeEarned += awarded;
+  me.dailyGameVibePts = (me.dailyGameVibePts || 0) + awarded;
   me.gameStats = stats;
   me.lastGameRewardAt = new Date().toISOString();
-  if (pts > 0) addVibe(me.uid, 'creativity', pts);
+  if (awarded > 0) addVibe(me.uid, 'creativity', awarded);
   saveDB();
 
-  res.json({ awarded: pts, vibeScore: me.vibeScore || 0, gameStats: stats });
+  res.json({ awarded, vibeScore: me.vibeScore || 0, gameStats: stats });
 });
 
 // Admin Centre Endpoints (Full platform visibility & control)
@@ -3063,6 +4654,8 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     announcements: db.announcements,
     adOrders: db.adOrders || [],
     auditLogs: db.auditLogs,
+    securityEvents: (db.securityEvents || []).slice(0, 200),
+    securitySummary: getSecuritySummary(),
     counts: {
       faceoffs: db.faceoffs.length,
       communities: db.communities.length,
@@ -3130,6 +4723,399 @@ app.post('/api/admin/announcements', requireAdmin, (req, res) => {
   res.status(201).json({ announcement: ann });
 });
 
+// ------------------------------------------------------------
+// Smart Multi-Field Search & Personalized Discovery
+// (NEVER reads or analyzes private messages!)
+// ------------------------------------------------------------
+function fuzzyMatchScore(text: string, query: string): number {
+  const hay = String(text || '').toLowerCase();
+  const q = String(query || '').toLowerCase().trim();
+  if (!hay || !q) return 0;
+  if (hay === q) return 100;
+  if (hay.startsWith(q)) return 75;
+  const words = hay.split(/[\s,._\-@#]+/);
+  if (words.some((w) => w.startsWith(q))) return 55;
+  if (hay.includes(q)) return 40;
+  // Subsequence fuzzy check for minor typos/abbreviations
+  let qi = 0;
+  for (let i = 0; i < hay.length && qi < q.length; i++) {
+    if (hay[i] === q[qi]) qi += 1;
+  }
+  if (qi === q.length && q.length >= 2) return 18;
+  return 0;
+}
+
+app.get('/api/search', requireAuth, (req: Request, res: Response) => {
+  const me = (req as any).user as StoredAccount;
+  const searchCfg = db.settings?.searchConfig || DEFAULT_SETTINGS.searchConfig;
+  if (searchCfg.enabled === false) {
+    res.json({ users: [], posts: [], reels: [], stories: [], groups: [], query: '' });
+    return;
+  }
+  const q = String(req.query.q || '').trim().toLowerCase().slice(0, 80);
+  const type = String(req.query.type || 'all').toLowerCase();
+  const myFollows = new Set(db.follows.filter((f) => f.followerId === me.uid).map((f) => f.targetId));
+  const myInterests = new Set((me.interests || []).map((i) => i.toLowerCase()));
+
+  const include = (k: string) => type === 'all' || type === k;
+
+  // People search across username, firstName, lastName, displayName, bio, interests
+  const users = include('people')
+    ? db.accounts
+        .filter((a) => {
+          if (a.status !== 'active' || a.deactivated) return false;
+          if (a.uid !== me.uid && isBlockedBetween(me.uid, a.uid)) return false;
+          return true;
+        })
+        .map((a) => {
+          let score = 0;
+          if (!q) {
+            score = (myFollows.has(a.uid) ? 20 : 0) + Math.min(20, (a.followersCount || 0) * 2) + (a.isVerified ? 5 : 0);
+          } else {
+            const fullName = `${a.firstName || ''} ${a.lastName || ''}`.trim();
+            score = Math.max(
+              fuzzyMatchScore(a.username, q) * 1.4,
+              fuzzyMatchScore(a.displayName, q) * 1.3,
+              fuzzyMatchScore(fullName, q) * 1.25,
+              fuzzyMatchScore(a.firstName || '', q) * 1.15,
+              fuzzyMatchScore(a.lastName || '', q) * 1.1
+            );
+            if (searchCfg.includeBioAndInterests !== false) {
+              score += fuzzyMatchScore(a.bio || '', q) * 0.45;
+              if ((a.interests || []).some((i) => fuzzyMatchScore(i, q) > 0)) {
+                score += 22;
+              }
+            }
+            if (score > 0 && myFollows.has(a.uid)) score += 12;
+          }
+          if (score > 0 && (a.interests || []).some((i) => myInterests.has(i.toLowerCase()))) {
+            score += 6;
+          }
+          return { acc: a, score };
+        })
+        .filter((x) => !q || x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 20)
+        .map((x) => sanitizeAccount(x.acc, false, me.uid))
+    : [];
+
+  const enrichPost = (p: Record<string, any>) => {
+    const authorAcc = db.accounts.find((a) => a.uid === p.authorId);
+    return {
+      ...p,
+      authorPhotoUrl: authorAcc ? authorAcc.photoUrl || '' : p.authorPhotoUrl,
+      authorName: authorAcc ? authorAcc.displayName : p.authorName,
+      authorUsername: authorAcc ? authorAcc.username : p.authorUsername,
+      authorVibeScore: authorAcc?.vibeScore || 0,
+      authorIsVerified: Boolean(authorAcc?.isVerified),
+    };
+  };
+
+  const searchablePosts = db.posts.filter((p) => {
+    if (p.status !== 'active') return false;
+    const author = db.accounts.find((a) => a.uid === p.authorId);
+    return canViewAuthorContent(me, author);
+  });
+
+  const matchPostScore = (p: Record<string, any>) => {
+    if (!q) return (p.likesCount || 0) + (p.commentsCount || 0) * 2;
+    const tags = Array.isArray(p.tags) ? p.tags.join(' ') : '';
+    return Math.max(
+      fuzzyMatchScore(p.content || '', q) * 1.1,
+      fuzzyMatchScore(p.category || '', q) * 0.9,
+      fuzzyMatchScore(p.authorUsername || '', q) * 0.95,
+      fuzzyMatchScore(p.authorName || '', q) * 0.85,
+      fuzzyMatchScore(tags, q) * 1.0
+    );
+  };
+
+  const posts = include('posts')
+    ? searchablePosts
+        .filter((p) => p.kind !== 'reel')
+        .map((p) => ({ p, score: matchPostScore(p) }))
+        .filter((x) => !q || x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 15)
+        .map((x) => enrichPost(x.p))
+    : [];
+
+  const reels = include('reels')
+    ? searchablePosts
+        .filter((p) => p.kind === 'reel')
+        .map((p) => ({ p, score: matchPostScore(p) }))
+        .filter((x) => !q || x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 12)
+        .map((x) => enrichPost(x.p))
+    : [];
+
+  const now = Date.now();
+  const stories =
+    include('stories') && searchCfg.includeStories !== false
+      ? db.stories
+          .filter((s) => {
+            if (s.status !== 'active' || new Date(s.expiresAt).getTime() <= now) return false;
+            const author = db.accounts.find((a) => a.uid === s.authorId);
+            return canViewAuthorContent(me, author);
+          })
+          .map((s) => ({
+            s,
+            score: q
+              ? Math.max(
+                  fuzzyMatchScore(s.caption || '', q),
+                  fuzzyMatchScore(s.authorUsername || '', q),
+                  fuzzyMatchScore(s.authorName || '', q),
+                  fuzzyMatchScore(s.dailyDropTheme || '', q)
+                )
+              : 10,
+          }))
+          .filter((x) => !q || x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 10)
+          .map((x) => enrichStoryForViewer(x.s, me))
+      : [];
+
+  const groups =
+    include('groups') && searchCfg.includeGroups !== false
+      ? db.communities
+          .map((c) => ({
+            c,
+            score: q
+              ? Math.max(
+                  fuzzyMatchScore(c.name || '', q) * 1.3,
+                  fuzzyMatchScore(c.description || '', q) * 0.8,
+                  fuzzyMatchScore(c.category || '', q) * 0.9
+                )
+              : (c.membersCount || 0) + 1,
+          }))
+          .filter((x) => !q || x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 10)
+          .map((x) => x.c)
+      : [];
+
+  res.json({ query: q, type, users, posts, reels, stories, groups });
+});
+
+app.get('/api/discover', requireAuth, (req: Request, res: Response) => {
+  const me = (req as any).user as StoredAccount;
+  const recCfg = db.settings?.recommendationConfig || DEFAULT_SETTINGS.recommendationConfig;
+  const usePersonalization = recCfg.enabled !== false && me.personalizationEnabled !== false;
+  const myFollows = new Set(db.follows.filter((f) => f.followerId === me.uid).map((f) => f.targetId));
+  const myInterests = new Set((me.interests || []).map((i) => i.toLowerCase()));
+  const sig = ensureEngagementSignals(me);
+  const now = Date.now();
+
+  const enrichPost = (p: Record<string, any>) => {
+    const authorAcc = db.accounts.find((a) => a.uid === p.authorId);
+    return {
+      ...p,
+      authorPhotoUrl: authorAcc ? authorAcc.photoUrl || '' : p.authorPhotoUrl,
+      authorName: authorAcc ? authorAcc.displayName : p.authorName,
+      authorUsername: authorAcc ? authorAcc.username : p.authorUsername,
+      authorVibeScore: authorAcc?.vibeScore || 0,
+      authorIsVerified: Boolean(authorAcc?.isVerified),
+    };
+  };
+
+  const visiblePosts = db.posts.filter((p) => {
+    if (p.status !== 'active') return false;
+    if (sig.hiddenIds.includes(p.id)) return false;
+    const author = db.accounts.find((a) => a.uid === p.authorId);
+    return canViewAuthorContent(me, author);
+  });
+
+  const scorePost = (p: Record<string, any>): number => {
+    const ageHours = Math.max(0.5, (now - new Date(p.createdAt).getTime()) / 3600000);
+    const recencyBoost = 24 / (ageHours + 4);
+    const engagementBoost =
+      (p.likesCount || 0) * 1.8 + (p.commentsCount || 0) * 3.0 + (p.savesCount || 0) * 2.5 + (p.repostsCount || 0) * 2.2;
+    let score = recCfg.boostTrending !== false ? recencyBoost * 3 + engagementBoost : recencyBoost * 3;
+    if (usePersonalization) {
+      const cat = String(p.category || '').toLowerCase();
+      if (recCfg.boostFollowing !== false && myFollows.has(p.authorId)) score += 18;
+      if (recCfg.boostInterests !== false && myInterests.has(cat)) score += 14;
+      if (recCfg.boostEngagement !== false) {
+        score += Math.min(20, (sig.likedCategories[cat] || 0) * 2.5);
+        score += Math.min(25, (sig.savedCategories[cat] || 0) * 3.5);
+        score += Math.min(20, (sig.sharedCategories[cat] || 0) * 3);
+        score += Math.min(18, (sig.watchedReelCategories[cat] || 0) * 2);
+        score += Math.min(22, (sig.likedAuthorIds[p.authorId] || 0) * 2.8);
+      }
+    }
+    return score;
+  };
+
+  const forYou = [...visiblePosts]
+    .filter((p) => p.kind !== 'reel')
+    .sort((a, b) => scorePost(b) - scorePost(a))
+    .slice(0, 30)
+    .map(enrichPost);
+
+  const trending = [...visiblePosts]
+    .sort((a, b) => {
+      const engA = (a.likesCount || 0) * 2 + (a.commentsCount || 0) * 3 + (a.repostsCount || 0) * 3 + (a.savesCount || 0) * 2;
+      const engB = (b.likesCount || 0) * 2 + (b.commentsCount || 0) * 3 + (b.repostsCount || 0) * 3 + (b.savesCount || 0) * 2;
+      return engB - engA || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    })
+    .slice(0, 20)
+    .map(enrichPost);
+
+  const following = [...visiblePosts]
+    .filter((p) => myFollows.has(p.authorId) || p.authorId === me.uid)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, 30)
+    .map(enrichPost);
+
+  const recommendedReels = [...visiblePosts]
+    .filter((p) => p.kind === 'reel')
+    .sort((a, b) => scorePost(b) - scorePost(a))
+    .slice(0, 12)
+    .map(enrichPost);
+
+  const suggestedAccounts = db.accounts
+    .filter((a) => {
+      if (a.uid === me.uid || a.status !== 'active' || a.deactivated) return false;
+      if (myFollows.has(a.uid)) return false;
+      if (isBlockedBetween(me.uid, a.uid)) return false;
+      return true;
+    })
+    .map((a) => {
+      const mutuals = getMutualFriendsInfo(me.uid, a.uid).count;
+      const sharedInterests = (a.interests || []).filter((i) => myInterests.has(i.toLowerCase())).length;
+      const score = (usePersonalization ? sharedInterests * 12 + mutuals * 15 : 0) + (a.followersCount || 0) * 2 + (a.isVerified ? 6 : 0);
+      return { acc: a, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8)
+    .map((x) => sanitizeAccount(x.acc, false, me.uid));
+
+  const suggestedGroups = db.communities
+    .filter((c) => !(Array.isArray(c.memberIds) && c.memberIds.includes(me.uid)))
+    .map((c) => {
+      const cat = String(c.category || '').toLowerCase();
+      const score =
+        (usePersonalization && myInterests.has(cat) ? 18 : 0) +
+        (usePersonalization ? (sig.likedCategories[cat] || 0) * 2 : 0) +
+        (c.membersCount || 0);
+      return { c, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6)
+    .map((x) => x.c);
+
+  res.json({
+    personalizationEnabled: usePersonalization,
+    forYou,
+    trending,
+    following,
+    suggestedAccounts,
+    recommendedReels,
+    suggestedGroups,
+  });
+});
+
+// ------------------------------------------------------------
+// Super Admin System Status & Safe Project ZIP Export
+// ------------------------------------------------------------
+function getDirStats(dirPath: string): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  try {
+    if (!fs.existsSync(dirPath)) return { files: 0, bytes: 0 };
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      const full = path.join(dirPath, entry.name);
+      if (entry.isFile()) {
+        files += 1;
+        bytes += fs.statSync(full).size;
+      } else if (entry.isDirectory()) {
+        const sub = getDirStats(full);
+        files += sub.files;
+        bytes += sub.bytes;
+      }
+    }
+  } catch {
+    // ignore read errors
+  }
+  return { files, bytes };
+}
+
+app.get('/api/admin/system-status', requireAdmin, (_req: Request, res: Response) => {
+  pruneSessions();
+  autoArchiveExpiredStories();
+  const dbBytes = fs.existsSync(DB_FILE) ? fs.statSync(DB_FILE).size : 0;
+  const uploadStats = getDirStats(UPLOADS_DIR);
+  const now = Date.now();
+  const activeSessions = (db.sessions || []).filter((s) => !s.revokedAt && s.expiresAt > now).length;
+  const activeStories = db.stories.filter((s) => s.status === 'active' && new Date(s.expiresAt).getTime() > now).length;
+  const archivedStories = db.stories.filter((s) => s.status === 'archived').length;
+  const mem = process.memoryUsage();
+  res.json({
+    status: 'healthy',
+    appVersion: db.settings?.appVersion || DEFAULT_SETTINGS.appVersion,
+    buildId: SERVER_BUILD_ID,
+    releaseNotes: db.settings?.releaseNotes || DEFAULT_SETTINGS.releaseNotes,
+    publicAppUrl: db.settings?.publicAppUrl || DEFAULT_SETTINGS.publicAppUrl,
+    uptimeSeconds: Math.floor(process.uptime()),
+    nodeVersion: process.version,
+    memoryRssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+    storage: {
+      databaseBytes: dbBytes,
+      uploadsFiles: uploadStats.files,
+      uploadsBytes: uploadStats.bytes,
+      accounts: db.accounts.length,
+      posts: db.posts.filter((p) => p.kind !== 'reel').length,
+      reels: db.posts.filter((p) => p.kind === 'reel').length,
+      activeStories,
+      archivedStories,
+      conversations: db.conversations.length,
+      communities: db.communities.length,
+      activeSessions,
+    },
+    providers: {
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      emailConfigured: hasEmailProvider(),
+      smsConfigured: hasSmsProvider(),
+    },
+    settings: {
+      sessionConfig: db.settings?.sessionConfig || DEFAULT_SETTINGS.sessionConfig,
+      storageConfig: db.settings?.storageConfig || DEFAULT_SETTINGS.storageConfig,
+      searchConfig: db.settings?.searchConfig || DEFAULT_SETTINGS.searchConfig,
+      recommendationConfig: db.settings?.recommendationConfig || DEFAULT_SETTINGS.recommendationConfig,
+      pwaConfig: db.settings?.pwaConfig || DEFAULT_SETTINGS.pwaConfig,
+    },
+  });
+});
+
+app.get('/api/admin/export-project', requireAdmin, (req: Request, res: Response) => {
+  const admin = (req as any).user as StoredAccount;
+  if (admin.role !== 'super_admin') {
+    res.status(403).json({ error: 'Only the Super Admin owner can export project source code.' });
+    return;
+  }
+  try {
+    const result = createSafeProjectZip(ROOT_DIR);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fileName = `teenconn-source-export-${stamp}.zip`;
+    pushAudit(
+      admin,
+      'Exported safe project source ZIP',
+      'system',
+      'export-project',
+      `Files=${result.filesCount}, Bytes=${result.buffer.length}`
+    );
+    saveDB();
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('X-Export-Files-Count', String(result.filesCount));
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(result.buffer);
+  } catch (err: any) {
+    logEvent('error', 'project_export_failed', { message: err?.message || 'unknown' });
+    res.status(500).json({ error: 'Could not generate project export archive.' });
+  }
+});
+
 // AI Threads
 app.get('/api/ai-threads', requireAuth, (req, res) => {
   const me = (req as any).user as StoredAccount;
@@ -3192,7 +5178,7 @@ async function searchWikimediaImages(query: string): Promise<Array<{ url: string
   }
 }
 
-app.post('/api/ask-vox', async (req: Request, res: Response) => {
+app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
   if (!process.env.GEMINI_API_KEY) {
     res.status(503).json({ error: 'Ask Vox is not configured yet. Please check your API key in Settings > Secrets.' });
     return;
@@ -3287,10 +5273,55 @@ app.post('/api/ask-vox', async (req: Request, res: Response) => {
 });
 
 // ------------------------------------------------------------
-// HTTP + WebSocket Server for Live Experiences
+// HTTP + Authenticated WebSocket Server for Calls, Typing & Live Rooms
 // ------------------------------------------------------------
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  noServer: true,
+  maxPayload: 32 * 1024, // 32 KB frame limit
+});
+
+server.on('upgrade', (req, socket, head) => {
+  try {
+    const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    if (reqUrl.pathname !== '/ws') {
+      return; // ignore non-/ws upgrades cleanly
+    }
+
+    // Verify Origin when present
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    if (req.headers.origin && !isAllowedOrigin(req.headers.origin, host)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    // Authenticate via signed session cookie OR single-use WS ticket
+    const cookies = parseCookies(req.headers.cookie);
+    const wsCtx = resolveSessionFromToken(cookies[SESSION_COOKIE] || null);
+    let user = wsCtx && !wsCtx.session?.locked ? wsCtx.user : null;
+    if (!user) {
+      const ticket = reqUrl.searchParams.get('ticket') || '';
+      const ticketUid = ticket ? consumeWsTicket(ticket) : null;
+      if (ticketUid) {
+        user = db.accounts.find((a) => a.uid === ticketUid && a.status !== 'suspended') || null;
+      }
+    }
+
+    if (!user) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, user);
+    });
+  } catch {
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    socket.destroy();
+  }
+});
 
 interface ClientMeta {
   room: string;
@@ -3298,6 +5329,7 @@ interface ClientMeta {
   userName: string;
 }
 const clients = new Map<WebSocket, ClientMeta>();
+const userSockets = new Map<string, Set<WebSocket>>();
 
 function broadcastRoomPresence(room: string) {
   const members: Array<{ userId: string; userName: string }> = [];
@@ -3308,13 +5340,15 @@ function broadcastRoomPresence(room: string) {
       members.push({ userId: meta.userId, userName: meta.userName });
     }
   }
+  const presenceLegacy = JSON.stringify({ type: 'presence', room, count: members.length });
   const payload = JSON.stringify({ type: 'room:presence', room, members, count: members.length });
   for (const [sock, meta] of clients.entries()) {
-    if (meta.room === room && sock.readyState === WebSocket.OPEN) sock.send(payload);
+    if (meta.room === room && sock.readyState === WebSocket.OPEN) {
+      sock.send(payload);
+      sock.send(presenceLegacy);
+    }
   }
 }
-
-const userSockets = new Map<string, Set<WebSocket>>();
 
 function registerUserSocket(userId: string, ws: WebSocket) {
   const set = userSockets.get(userId) || new Set<WebSocket>();
@@ -3343,19 +5377,56 @@ function sendToUser(targetUserId: string, payload: Record<string, any>) {
   return sent;
 }
 
-wss.on('connection', (ws) => {
-  let boundUserId: string | null = null;
+// Heartbeat sweep to clean up stale WebSocket connections
+const wsHeartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    const ext = ws as WebSocket & { isAlive?: boolean };
+    if (ext.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ext.isAlive = false;
+    ws.ping();
+  }
+}, 30_000);
+if (typeof wsHeartbeat.unref === 'function') wsHeartbeat.unref();
+
+wss.on('connection', (ws: WebSocket & { isAlive?: boolean }, _req: http.IncomingMessage, authUser: StoredAccount) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
+  // Identity is strictly derived from authenticated session — NEVER from client payloads.
+  const boundUserId = authUser.uid;
+  registerUserSocket(boundUserId, ws);
+
+  // Per-socket simple message rate guard (max 30 messages / 5s)
+  let msgCount = 0;
+  let windowStart = Date.now();
+
   ws.on('message', (raw) => {
+    const now = Date.now();
+    if (now - windowStart > 5_000) {
+      windowStart = now;
+      msgCount = 0;
+    }
+    msgCount += 1;
+    if (msgCount > 30) {
+      return;
+    }
+
     try {
       const msg = JSON.parse(String(raw));
-      if (msg.type === 'call:register' && typeof msg.userId === 'string') {
-        const uid = msg.userId.slice(0, 128);
-        if (boundUserId && boundUserId !== uid) unregisterUserSocket(boundUserId, ws);
-        boundUserId = uid;
-        registerUserSocket(uid, ws);
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'call:register') {
+        // Already authenticated & registered as boundUserId
+        ws.send(JSON.stringify({ type: 'call:registered', userId: boundUserId }));
         return;
       }
-      if (msg.type === 'chat:typing' && typeof msg.conversationId === 'string' && boundUserId) {
+
+      if (msg.type === 'chat:typing' && typeof msg.conversationId === 'string') {
         const sender = db.accounts.find((a) => a.uid === boundUserId);
         if (!sender) return;
         const conv = db.conversations.find((c) => c.id === msg.conversationId);
@@ -3375,43 +5446,85 @@ wss.on('connection', (ws) => {
           });
         return;
       }
+
       if (
         (msg.type === 'call:offer' ||
           msg.type === 'call:answer' ||
           msg.type === 'call:ice' ||
           msg.type === 'call:reject' ||
           msg.type === 'call:end') &&
-        typeof msg.toUserId === 'string' &&
-        boundUserId
+        typeof msg.toUserId === 'string'
       ) {
-        const delivered = sendToUser(msg.toUserId.slice(0, 128), {
-          ...msg,
+        const targetId = msg.toUserId.slice(0, 128);
+        if (targetId === boundUserId) return;
+        const caller = db.accounts.find((a) => a.uid === boundUserId);
+        if (!caller) return;
+        // Block calls if either user blocked the other
+        const callee = db.accounts.find((a) => a.uid === targetId);
+        if (callee && ((callee.blockedIds || []).includes(boundUserId) || (caller.blockedIds || []).includes(targetId))) {
+          sendToUser(boundUserId, { type: 'call:unavailable', toUserId: targetId });
+          return;
+        }
+        const safeSignal: Record<string, any> = {
+          type: msg.type,
+          toUserId: targetId,
           fromUserId: boundUserId,
-          fromName: String(msg.fromName || 'Member').slice(0, 60),
-          fromPhotoUrl: typeof msg.fromPhotoUrl === 'string' ? msg.fromPhotoUrl.slice(0, 400) : '',
-        });
+          fromName: caller.displayName,
+          fromPhotoUrl: caller.photoUrl || '',
+        };
+        if (msg.mode === 'video' || msg.mode === 'voice') safeSignal.mode = msg.mode;
+        if (msg.reason === 'busy' || msg.reason === 'declined') safeSignal.reason = msg.reason;
+        if (msg.offer && typeof msg.offer === 'object') safeSignal.offer = msg.offer;
+        if (msg.answer && typeof msg.answer === 'object') safeSignal.answer = msg.answer;
+        if (msg.candidate && typeof msg.candidate === 'object') safeSignal.candidate = msg.candidate;
+
+        const delivered = sendToUser(targetId, safeSignal);
         if (msg.type === 'call:offer' && !delivered) {
-          sendToUser(boundUserId, { type: 'call:unavailable', toUserId: msg.toUserId });
+          sendToUser(boundUserId, { type: 'call:unavailable', toUserId: targetId });
         }
         return;
       }
-      if (msg.type === 'room:join' && typeof msg.room === 'string' && typeof msg.userId === 'string') {
-        const room = msg.room.slice(0, 128);
-        const uid = String(msg.userId).slice(0, 128);
-        boundUserId = uid;
-        registerUserSocket(uid, ws);
+
+      // Support both 'room:join' and LivePage's 'join'
+      const joinRoomId =
+        msg.type === 'room:join' && typeof msg.room === 'string'
+          ? msg.room
+          : msg.type === 'join' && typeof msg.roomId === 'string'
+          ? msg.roomId
+          : null;
+      if (joinRoomId) {
+        const room = joinRoomId.slice(0, 128);
         const prev = clients.get(ws);
         clients.set(ws, {
           room,
-          userId: uid,
-          userName: String(msg.userName || 'Member').slice(0, 60),
+          userId: boundUserId,
+          userName: authUser.displayName,
         });
         if (prev && prev.room !== room) broadcastRoomPresence(prev.room);
         broadcastRoomPresence(room);
         return;
       }
+
       const sender = clients.get(ws);
       if (!sender) return;
+
+      if (msg.type === 'chat' && typeof msg.text === 'string') {
+        const text = msg.text.trim().slice(0, 400);
+        if (!text) return;
+        const outbound = JSON.stringify({
+          type: 'chat',
+          room: sender.room,
+          userId: sender.userId,
+          userName: sender.userName,
+          text,
+          ts: new Date().toISOString(),
+        });
+        for (const [sock, meta] of clients.entries()) {
+          if (meta.room === sender.room && sock.readyState === WebSocket.OPEN) sock.send(outbound);
+        }
+        return;
+      }
+
       if (msg.type === 'room:event' && typeof msg.eventName === 'string') {
         const outbound = JSON.stringify({
           type: 'room:event',
@@ -3431,8 +5544,9 @@ wss.on('connection', (ws) => {
       // Ignore malformed frames
     }
   });
+
   ws.on('close', () => {
-    if (boundUserId) unregisterUserSocket(boundUserId, ws);
+    unregisterUserSocket(boundUserId, ws);
     const meta = clients.get(ws);
     clients.delete(ws);
     if (meta) broadcastRoomPresence(meta.room);
@@ -3440,6 +5554,33 @@ wss.on('connection', (ws) => {
 });
 
 async function start() {
+  // Always return JSON 404 for unknown API routes (never fall through to SPA index.html)
+  app.use('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Safe JSON error handler for Express middleware errors (e.g. malformed JSON body)
+  app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    if (!err) return next();
+    if (err.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    if (err.type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request payload is too large.' });
+      return;
+    }
+    const status = Number(err.status || err.statusCode || 500);
+    if (status >= 400 && status < 500) {
+      if (res.headersSent) return next(err);
+      res.status(status).json({ error: status === 404 ? 'Resource not found.' : 'Request could not be processed.' });
+      return;
+    }
+    logEvent('error', 'unhandled_request_error', { path: req.path, method: req.method, status });
+    if (res.headersSent) return next(err);
+    res.status(status).json({ error: 'An unexpected server error occurred.' });
+  });
+
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     process.env.DISABLE_HMR = 'true';
@@ -3447,10 +5588,6 @@ async function start() {
       server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
-    // Vite 8 still injects /@vite/client even with hmr:false/ws:false and tries
-    // to connect a dead vite-hmr WebSocket on port 24678. Neutralize only its
-    // HMR socket connect() call so exports (updateStyle, createHotContext, etc.)
-    // stay intact and our app's /ws server remains completely unaffected.
     app.get('/@vite/client', async (_req, res, next) => {
       try {
         const transformed = await vite.transformRequest('/@vite/client');
@@ -3481,7 +5618,7 @@ async function start() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
@@ -3498,12 +5635,51 @@ async function start() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`teenConn server listening on http://localhost:${PORT}`);
+    const envStatus = getRuntimeEnvStatus();
+    logEvent('info', 'server_started', {
+      port: PORT,
+      env: isProd ? 'production' : 'development',
+      emailProvider: envStatus.emailProvider,
+      smsConfigured: envStatus.smsConfigured,
+      aiConfigured: envStatus.aiConfigured,
+      allowedOriginsCount: envStatus.allowedOriginsCount,
+    });
+    if (envStatus.emailFromFellBackToDefault) {
+      logEvent('warn', 'invalid_email_from_fallback', {
+        message: 'EMAIL_FROM was not a valid email address; using onboarding@resend.dev for Resend.',
+      });
+    }
   });
+
+  // Graceful shutdown for Cloud Run SIGTERM / SIGINT
+  const shutdown = (signal: string) => {
+    logEvent('info', 'server_shutting_down', { signal });
+    clearInterval(wsHeartbeat);
+    try {
+      saveDB();
+    } catch {
+      // ignore flush error during shutdown
+    }
+    for (const client of wss.clients) {
+      try {
+        client.close(1001, 'Server shutting down');
+      } catch {
+        // ignore
+      }
+    }
+    wss.close();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 8_000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 start().catch((err) => {
-  console.error('Failed to start teenConn server:', err);
+  logEvent('error', 'server_start_failed', { reason: (err as Error)?.message });
   process.exit(1);
 });

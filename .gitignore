@@ -1,8 +1,17 @@
 node_modules/
 build/
 dist/
+dist-server/
+dev-dist/
 coverage/
+data/
+uploads/
+backups/
 .DS_Store
 *.log
+*.pem
+*.key
+*.keystore
+*service-account*.json
 .env*
 !.env.example

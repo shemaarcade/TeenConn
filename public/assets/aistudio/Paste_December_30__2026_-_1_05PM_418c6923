@@ -1,0 +1,849 @@
+# MASTER PROMPT: TEENCONNECT COMPLETE PRODUCTION READINESS AUDIT, SECURITY FIXES, AND GOOGLE CLOUD RUN DEPLOYMENT PREPARATION
+
+Act as a senior full-stack software architect, DevOps engineer, Firebase specialist, application security engineer, database engineer, and quality assurance engineer.
+
+Your responsibility is to thoroughly inspect, repair, optimize, and prepare my existing TeenConnect application for a reliable production deployment on **Google Cloud Run**.
+
+This is an existing, developed application. Do not rebuild it from scratch, replace its architecture unnecessarily, or remove existing functionality.
+
+Your goal is to make the existing application stable, secure, scalable, maintainable, and production-ready.
+
+## 1. CRITICAL PROJECT PRESERVATION REQUIREMENTS
+
+Before making any changes:
+
+1. Inspect the complete existing project and understand its architecture.
+2. Inspect all frontend files, backend files, API routes, database operations, authentication logic, Firebase configuration, security rules, WebSocket implementation, uploads, and environment variables.
+3. Identify all existing features and their dependencies.
+4. Preserve the existing application design, user interface, branding, navigation, layouts, and user experience.
+5. Preserve all existing working functionality.
+6. Do not remove features simply because they are difficult to deploy.
+7. Do not replace the existing Firebase project with a new Firebase project.
+8. Do not delete, overwrite, reset, or recreate existing databases or collections.
+9. Never replace real application functionality with mock data, demonstration data, temporary placeholders, or fake API responses.
+10. Do not expose API keys, private credentials, passwords, session secrets, or administrative secrets in frontend code.
+11. Back up existing data before any database migration.
+12. Make changes compatible with the current project and its dependencies.
+
+If an existing feature needs architectural changes, preserve its intended functionality while implementing the correct production architecture.
+
+## 2. COMPLETE APPLICATION ARCHITECTURE AUDIT
+
+Inspect the entire application and identify:
+
+- Broken imports and missing dependencies.
+- Incorrect file paths.
+- Missing files and configurations.
+- Incorrect API endpoints.
+- Frontend/backend communication problems.
+- Incorrect API request methods.
+- Missing API responses.
+- Incorrect response formats.
+- Unhandled asynchronous operations.
+- Incorrect state management.
+- Memory leaks.
+- Unnecessary repeated requests.
+- Broken navigation and routing.
+- React rendering errors.
+- Missing loading states.
+- Missing empty states.
+- Missing error messages.
+- Components that fail on mobile devices.
+- Functions that work locally but fail in production.
+- Features that depend on local development environments.
+- Incorrect environment-variable usage.
+
+Check that all frontend features communicate with the correct backend endpoints.
+
+Every existing feature must have a working implementation.
+
+## 3. BACKEND AND GOOGLE CLOUD RUN COMPATIBILITY
+
+The current project uses React 19, Vite 8, TypeScript, Express 4, Firebase, and WebSockets.
+
+The existing backend is implemented in server.ts.
+
+Inspect and correct the backend deployment architecture.
+
+Requirements:
+
+- Ensure Express starts correctly in production.
+- Ensure the production start command executes a valid JavaScript build or supported TypeScript runtime.
+- Ensure the frontend production build is generated correctly.
+- Ensure the Express server can serve the compiled frontend.
+- Ensure API routes remain accessible after deployment.
+- Ensure unknown API routes return proper JSON 404 responses instead of returning the frontend HTML page.
+- Ensure frontend routes continue to support SPA navigation and page refreshes.
+- Ensure static assets load correctly.
+- Ensure the server listens on the Cloud Run-provided PORT environment variable.
+- Ensure the application listens on 0.0.0.0.
+- Ensure startup errors are logged properly.
+- Ensure the application shuts down gracefully when Cloud Run terminates an instance.
+- Ensure the server does not depend on development-only Vite middleware in production.
+- Ensure health checks work correctly.
+- Ensure the deployment does not depend on files that only exist on the developer's computer.
+
+Create or update the necessary deployment files, including Dockerfile, .dockerignore, package.json scripts, and other configuration files where appropriate.
+
+Do not create unnecessary duplicate servers or duplicate API implementations.
+
+## 4. DATABASE AND DATA PERSISTENCE
+
+CRITICAL: The current Express backend uses a local JSON database:
+
+data/teenconn-db.json
+
+It also uses local filesystem storage.
+
+This architecture must be reviewed because Cloud Run containers have temporary local storage.
+
+Inspect every database operation and determine which application features currently depend on the local JSON database.
+
+These include:
+
+- User accounts.
+- Authentication sessions.
+- Followers and following.
+- Posts.
+- Stories.
+- Moods.
+- Face-offs.
+- Live sessions.
+- Conversations.
+- Notifications.
+- Communities.
+- Challenges.
+- Events.
+- Memories.
+- Reports.
+- Announcements.
+- Audit logs.
+- AI conversations.
+- Mood playlists.
+- Advertisements.
+- Platform settings.
+- Help questions.
+- Other application records.
+
+Implement a reliable persistent database architecture.
+
+Prefer integrating with the EXISTING Firebase project and its existing Firestore database where compatible.
+
+Requirements:
+
+1. Inspect the existing Firestore collections and schemas before migration.
+2. Do not assume that the existing Firestore database is empty.
+3. Map the current JSON database structure to the appropriate persistent database collections.
+4. Create a safe migration process.
+5. Back up the existing JSON database before migration.
+6. Preserve existing user accounts and their relationships.
+7. Preserve passwords securely without exposing password hashes.
+8. Preserve existing posts, messages, notifications, communities, and other records.
+9. Avoid duplicate records during migration.
+10. Use transactions or atomic operations where necessary.
+11. Ensure concurrent users cannot overwrite one another's changes.
+12. Ensure database errors are handled correctly.
+13. Ensure database connection failures do not silently erase data.
+14. Never fall back to silently creating an empty production database.
+15. Ensure application records remain available after container restarts and redeployments.
+
+Do not perform destructive migration automatically.
+
+Provide a backup and migration report before modifying existing production data.
+
+## 5. AUTHENTICATION AND ACCOUNT SECURITY
+
+Thoroughly inspect registration, login, logout, password management, sessions, account activation, and account deletion.
+
+Fix the following potential problems:
+
+- Weak password validation.
+- Incorrect password verification.
+- Session expiration problems.
+- Invalid token handling.
+- Session fixation.
+- Missing authentication middleware.
+- Incorrect cookie configuration.
+- Insecure cookie handling.
+- Missing CSRF protection where applicable.
+- Authentication bypasses.
+- Account enumeration.
+- Duplicate usernames or emails.
+- Missing email verification.
+- Incorrect account suspension handling.
+- Incorrect account deactivation handling.
+- Incomplete account deletion.
+
+IMPORTANT ADMINISTRATOR SECURITY ISSUE:
+
+Inspect the existing first-registration administrator logic.
+
+Do not allow an arbitrary first public registrant to automatically become super administrator.
+
+Remove insecure public administrator promotion.
+
+Create a secure administrator bootstrap process that requires a private server-side secret or an explicitly authorized existing administrator.
+
+Never expose the administrator bootstrap secret in frontend code.
+
+Ensure:
+
+- Only authorized administrators can access administrative routes.
+- Users cannot promote themselves.
+- Users cannot modify their own roles.
+- Administrators cannot access unauthorized super-administrator operations.
+- All administrative actions are logged.
+- Sensitive operations require appropriate authorization.
+
+Review the existing hardcoded bootstrap administrator email and ensure it cannot be used as the only security mechanism.
+
+## 6. PASSWORD RESET AND ACCOUNT RECOVERY
+
+Inspect the existing forgot-password implementation.
+
+If it currently returns a generic message without actually resetting the password, implement a complete secure recovery system.
+
+Requirements:
+
+- Secure identity verification.
+- Expiring password reset tokens.
+- Single-use reset tokens.
+- Secure password reset links.
+- Protection against account enumeration.
+- Rate limiting.
+- Secure password hashing.
+- Clear user feedback.
+
+Do not display or return reset tokens in public API responses.
+
+If an external email provider is required, configure it using secure environment variables and document the setup.
+
+## 7. FILE UPLOADS AND STORAGE
+
+The existing application currently stores uploaded files in a local uploads directory.
+
+This must be reviewed and corrected for production.
+
+Implement persistent file storage, preferably using the existing Firebase Storage bucket.
+
+Support the file types actually required by the application, including:
+
+- Profile pictures.
+- Post images.
+- Videos.
+- Audio files.
+- Documents.
+- Other supported attachments.
+
+Security requirements:
+
+- Authenticate upload requests.
+- Validate file size.
+- Validate MIME types.
+- Validate file signatures where appropriate.
+- Prevent executable file uploads.
+- Generate safe unique filenames.
+- Prevent path traversal.
+- Restrict unauthorized access.
+- Prevent users from deleting other users' files.
+- Apply appropriate access controls to private media.
+- Handle interrupted uploads.
+- Handle storage errors.
+- Avoid exposing private storage credentials.
+- Prevent unauthenticated upload abuse.
+
+Create and configure storage.rules.
+
+Ensure the rules match the actual application upload paths and access patterns.
+
+Do not break existing media links without a migration plan.
+
+## 8. FIRESTORE SECURITY RULES
+
+Inspect the existing firestore.rules file.
+
+Correct all security vulnerabilities.
+
+Pay particular attention to:
+
+- Unauthorized modification of other users' profile counters.
+- Unauthorized access to private communities.
+- Public modification of reactionsCount.
+- Public modification of participantsCount.
+- Public modification of entriesCount.
+- Unauthorized modification of follower counts.
+- Unauthorized modification of post counters.
+- Unauthorized message access.
+- Unauthorized conversation membership changes.
+- Unauthorized access to private memories.
+- Unauthorized modification of administrator records.
+- Unauthorized access to private user information.
+- Unauthorized modification of audit logs.
+- Missing validation of incoming data.
+- Missing restrictions on document ownership.
+- Missing restrictions on collection queries.
+
+Use secure Firestore transactions and server-side validation for sensitive counters and actions.
+
+Do not trust values submitted by the client for rewards, likes, followers, participants, or other important counters.
+
+Maintain default-deny security.
+
+Inspect and configure Firebase Storage rules separately from Firestore rules.
+
+Test security rules with Firebase Emulator Suite where practical.
+
+## 9. API SECURITY AND VALIDATION
+
+Inspect every Express endpoint.
+
+Ensure that:
+
+- Protected endpoints require authentication.
+- Administrative endpoints require correct authorization.
+- Request bodies are validated.
+- Query parameters are validated.
+- User IDs are verified.
+- Conversation membership is checked.
+- Resource ownership is checked.
+- Sensitive fields cannot be modified by unauthorized users.
+- Database errors are not exposed to clients.
+- Internal server errors are logged securely.
+- Rate limiting is implemented.
+- Request sizes are restricted.
+- Abuse protection is implemented.
+- CORS is configured correctly.
+- Security headers are enabled.
+- Input sanitization is applied where appropriate.
+
+Inspect all routes for IDOR vulnerabilities, privilege escalation, injection risks, and authorization bypasses.
+
+## 10. WEBSOCKETS AND REAL-TIME COMMUNICATION
+
+The existing application uses the ws package and has a /ws WebSocket endpoint.
+
+Inspect the entire implementation.
+
+The current implementation must not trust a user ID supplied by an unauthenticated WebSocket client.
+
+Fix:
+
+- User identity spoofing.
+- Unauthorized call registration.
+- Unauthorized room joining.
+- Unauthorized message delivery.
+- Unauthorized room events.
+- Unauthorized conversation typing events.
+- Unauthorized call signaling.
+- Cross-user impersonation.
+- Invalid WebSocket messages.
+- Oversized WebSocket payloads.
+- Missing rate limits.
+- Improper socket cleanup.
+- Duplicate socket registrations.
+- Stale room presence.
+- Reconnection problems.
+
+Authenticate WebSocket connections using a secure session or token.
+
+Derive the authenticated user identity from verified credentials, not from an arbitrary userId supplied by the client.
+
+Check conversation membership and room permissions before forwarding events.
+
+Ensure real-time features remain functional when Cloud Run scales to multiple instances.
+
+Do not rely on an in-memory Map as the only source of production-wide user presence or message routing.
+
+Implement an appropriate shared real-time architecture using a suitable persistent or messaging service where necessary.
+
+Ensure:
+
+- Chat typing indicators work.
+- Voice and video call signaling works.
+- Room presence updates correctly.
+- Users can reconnect after network interruptions.
+- Disconnected sockets are cleaned up.
+- Multiple instances can communicate.
+- WebSocket authentication expires correctly.
+- Real-time features cannot be used to impersonate other users.
+
+If a separate real-time service is required, explain the architecture and preserve the existing client experience.
+
+## 11. SOCIAL FEATURES AND BUSINESS LOGIC
+
+Inspect all existing social features.
+
+### Followers and following
+
+- Prevent duplicate follow records.
+- Ensure counters remain accurate.
+- Respect blocked users and privacy settings.
+- Ensure follow and unfollow operations are atomic.
+
+### Posts and stories
+
+- Validate content.
+- Respect account privacy.
+- Prevent unauthorized editing and deletion.
+- Prevent duplicate likes.
+- Keep reaction counts accurate.
+- Handle deleted accounts and missing media.
+
+### Conversations and group chats
+
+- Verify group membership.
+- Validate invitations.
+- Protect private conversations.
+- Prevent unauthorized message access.
+- Implement appropriate administrator permissions.
+- Prevent unauthorized member removal.
+- Respect blocking and privacy controls.
+
+### Communities
+
+- Enforce private community access.
+- Verify membership before creating topics.
+- Prevent unauthorized community administration.
+- Prevent duplicate joins.
+- Validate community invitations and approvals.
+- Prevent duplicate likes.
+
+### Challenges and events
+
+- Prevent duplicate participation.
+- Prevent unauthorized modifications.
+- Validate dates and deadlines.
+- Ensure counters are calculated correctly.
+- Enforce ownership and administrator permissions.
+
+### Face-offs and live sessions
+
+- Prevent duplicate votes.
+- Ensure only eligible users can participate.
+- Validate durations.
+- Protect participant information.
+- Prevent manipulation of results and counters.
+
+### Games and rewards
+
+Inspect the current game reward implementation.
+
+Do not trust scores or outcomes submitted directly by clients.
+
+Implement server-side score validation and anti-cheating mechanisms.
+
+Prevent users from repeatedly claiming rewards by manipulating requests.
+
+Ensure reward limits and cooldowns are enforced on the server.
+
+## 12. ADMINISTRATOR DASHBOARD
+
+Inspect all administrator functionality.
+
+Ensure authorized administrators can:
+
+- View application statistics.
+- Manage users.
+- Suspend and reactivate accounts.
+- Manage reports.
+- Manage advertisements.
+- Manage announcements.
+- Manage application settings.
+- Manage feature modules.
+- Monitor application activity.
+- View relevant audit logs.
+- Manage administrator permissions.
+-
+
+Ensure unauthorized users cannot access administrator APIs or data.
+
+Protect sensitive personal information.
+
+Add appropriate audit logging for administrative operations.
+
+Ensure administrative actions cannot be bypassed by modifying frontend requests.
+
+Preserve the existing administrator dashboard design and functionality.
+
+## 13. AI ASSISTANT AND GEMINI API
+
+The application currently integrates Google GenAI.
+
+Inspect all AI-related functionality.
+
+Ensure:
+
+- Gemini API keys remain server-side.
+- AI requests are authenticated where required.
+- Request limits are enforced.
+- Rate limiting prevents abuse.
+- API errors are handled properly.
+- Invalid requests are rejected.
+- AI responses are safely displayed.
+- AI conversations are stored securely.
+- Users cannot access other users' private AI conversations.
+- Search tools cannot be abused.
+- AI functionality works in the production environment.
+
+Verify that the selected Gemini model is currently supported and that the API key has the required permissions.
+
+Do not silently replace the AI assistant with mock responses if the API is unavailable.
+
+Provide a clear error state instead.
+
+## 14. ENVIRONMENT VARIABLES AND SECRET MANAGEMENT
+
+Inspect all environment variables used by the project.
+
+Create a complete .env.example file containing variable names and safe placeholder values only.
+
+Check:
+
+- GEMINI_API_KEY.
+- SESSION_SECRET.
+- APP_URL.
+- Firebase configuration.
+- Database configuration.
+- Storage configuration.
+- Email provider credentials if required.
+- Other external service credentials.
+
+Ensure:
+
+- Secrets are stored in Google Cloud Secret Manager or secure deployment environment variables.
+- Production secrets are never stored in GitHub.
+- No secret is exposed through Vite's VITE\_ environment variables.
+- SESSION_SECRET is stable across Cloud Run instances and restarts.
+- The application refuses to start in production when essential secrets are missing.
+- Development-only fallback secrets are never used in production.
+- Environment variables are validated at startup.
+
+Inspect .gitignore and prevent .env files, database files, uploaded private files, and credentials from being committed.
+
+## 15. FRONTEND PRODUCTION RELIABILITY
+
+Inspect every page and component.
+
+Test:
+
+- Registration.
+- Login.
+- Logout.
+- Forgot password.
+- Profile management.
+- Profile pictures.
+- Posts.
+- Stories.
+- Feeds.
+- Search.
+- Notifications.
+- Private messaging.
+- Group messaging.
+- Voice and video calls.
+- Live sessions.
+- Communities.
+- Challenges.
+- Events.
+- Face-offs.
+- Games.
+- Rewards.
+- AI assistant.
+- Advertisements.
+- Administrator dashboard.
+- Settings.
+- Privacy controls.
+- Cookie consent.
+- PWA installation.
+
+Ensure:
+
+- No blank pages.
+- No infinite loading screens.
+- No broken images.
+- No missing icons.
+- No broken navigation.
+- No console errors.
+- No API request loops.
+- No inaccessible buttons.
+- No broken forms.
+- No duplicate submissions.
+- No unexpected page refreshes.
+- No incorrect redirects.
+
+Test on desktop, Android, and iOS-sized screens.
+
+Preserve the existing visual identity and responsive layouts.
+
+## 16. PWA AND INSTALLATION
+
+Inspect the existing PWA implementation.
+
+Ensure:
+
+- Valid web manifest.
+- Correct application name.
+- Correct application icons.
+- Correct start_url.
+- Correct display mode.
+- Correct service worker.
+- Correct offline fallback.
+- Correct cache strategies.
+- Correct application update behavior.
+- Secure HTTPS deployment.
+- Installation prompts work on supported browsers.
+- Users can install TeenConnect on supported phones and computers.
+- Old cached versions do not prevent new deployments from loading.
+- Authentication and API responses are not incorrectly cached.
+
+Ensure the PWA does not cache private user information or sensitive API responses.
+
+## 17. PERFORMANCE AND SCALABILITY
+
+Optimize the application for real users.
+
+Inspect:
+
+- Database queries.
+- API response sizes.
+- Image loading.
+- Video loading.
+- Large lists.
+- Pagination.
+- Frontend bundle size.
+- React rendering.
+- Memory usage.
+- WebSocket connections.
+- Concurrent requests.
+- Database connection handling.
+- Cloud Run instance scaling.
+
+Implement pagination where appropriate.
+
+Avoid loading the entire database into memory.
+
+Avoid excessive database reads and writes.
+
+Use caching only where safe.
+
+Configure appropriate Cloud Run concurrency, instance limits, request timeouts, and resource allocation based on actual application requirements.
+
+Do not configure unlimited scaling that could create unexpected costs.
+
+## 18. LOGGING, MONITORING AND ERROR HANDLING
+
+Implement production-quality observability.
+
+Ensure:
+
+- Health endpoint.
+- Readiness checks where appropriate.
+- Structured server logs.
+- Request error logging.
+- Database error logging.
+- Authentication failure monitoring.
+- WebSocket connection monitoring.
+- Application startup logging.
+- Application shutdown logging.
+- External service error reporting.
+
+Do not log passwords, tokens, private messages, session cookies, API keys, or sensitive personal data.
+
+Make it possible for the administrator to identify application failures through Google Cloud Logging and Monitoring.
+
+## 19. AUTOMATED TESTING AND QUALITY ASSURANCE
+
+Run a complete test process before declaring the application ready.
+
+Include:
+
+### Build testing
+
+- Install dependencies.
+- Run TypeScript checks.
+- Run linting.
+- Build the frontend.
+- Build the backend.
+- Verify production startup.
+
+### API testing
+
+- Test registration.
+- Test login.
+- Test logout.
+- Test password changes.
+- Test profile updates.
+- Test protected routes.
+- Test administrator routes.
+- Test uploads.
+- Test database operations.
+- Test error responses.
+
+### Security testing
+
+- Unauthorized access.
+- User impersonation.
+- Role escalation.
+- IDOR.
+- Private data access.
+- Upload abuse.
+- Duplicate rewards.
+- WebSocket impersonation.
+- Rate-limit enforcement.
+
+### Feature regression testing
+
+Ensure all existing application features continue working after modifications.
+
+### Deployment testing
+
+- Verify the Cloud Run health endpoint.
+- Verify API routes.
+- Verify frontend routing.
+- Verify static assets.
+- Verify authentication.
+- Verify database persistence after restart.
+- Verify uploads remain available after restart.
+- Verify WebSocket connections and reconnection.
+- Verify multiple-instance behavior where applicable.
+
+Do not claim that a test passed unless it was actually executed and its result verified.
+
+## 20. REQUIRED DEPLOYMENT CONFIGURATION
+
+Prepare the project for Google Cloud Run.
+
+Provide:
+
+- Correct Dockerfile or supported buildpack configuration.
+- Correct .dockerignore.
+- Correct production start script.
+- Correct package.json scripts.
+- Correct environment-variable configuration.
+- Correct port configuration.
+- Correct health endpoint.
+- Correct frontend production build.
+- Correct backend production startup.
+- Correct Firebase integration.
+- Correct storage integration.
+- Correct WebSocket architecture.
+- Correct CORS and cookie settings.
+- Correct Cloud Run deployment instructions.
+
+Ensure the frontend and backend use compatible production URLs.
+
+If both are served by the same Cloud Run service, use a consistent same-origin API configuration where appropriate.
+
+Do not assume the existing Vercel deployment configuration is still required.
+
+## 21. DO NOT IGNORE EXISTING DISCOVERED ISSUES
+
+Specifically investigate and fix these previously identified risks:
+
+1. The Express backend is not available through the current Vercel frontend-only deployment.
+2. The current JSON database is stored on local disk.
+3. Uploaded files are stored in a local uploads directory.
+4. The session secret has a local-file fallback.
+5. The first public registrant can potentially become super administrator.
+6. The WebSocket registration process trusts client-supplied user IDs.
+7. WebSocket room joining does not sufficiently authenticate and authorize users.
+8. WebSocket routing depends on in-memory Maps.
+9. Some Firestore rules permit unauthorized modification of user counters.
+10. Private community document access needs stronger authorization.
+11. Some story, mood, live-session, and challenge counters are client-controlled.
+12. Upload endpoints need authentication and stronger validation.
+13. Password recovery is not yet a complete reset workflow.
+14. Game rewards can potentially be manipulated through client-submitted results.
+15. Duplicate participation and repeated likes need to be prevented.
+16. Private community membership and topic creation need stronger checks.
+17. The application has not yet been verified for complete production deployment.
+
+Do not assume these are the only issues. Search the entire codebase for additional problems.
+
+## 22. REQUIRED WORKFLOW
+
+Work in the following order:
+
+PHASE 1: AUDIT
+
+Inspect the complete project and produce a detailed report of all identified issues.
+
+Classify each issue as:
+
+- CRITICAL: Can cause data loss, security breaches, application failure, or administrator compromise.
+- HIGH: Can break important features or expose significant vulnerabilities.
+- MEDIUM: Can cause unreliable behavior, performance problems, or incorrect business logic.
+- LOW: Minor improvements and maintenance issues.
+
+PHASE 2: ARCHITECTURE AND SECURITY
+
+Design the correct production architecture.
+
+Explain how the existing frontend, backend, Firebase database, Firebase authentication, storage, Gemini API, and WebSockets will work together.
+
+Identify every external service that needs configuration.
+
+PHASE 3: REPAIR
+
+Fix identified issues without removing existing features.
+
+Make necessary database, authentication, security, API, frontend, and deployment improvements.
+
+Keep changes organized and maintainable.
+
+PHASE 4: TESTING
+
+Run builds and tests.
+
+Fix errors and repeat testing until all available checks pass.
+
+Provide a clear list of successful and unsuccessful tests.
+
+PHASE 5: DEPLOYMENT PREPARATION
+
+Prepare the final project for Google Cloud Run.
+
+Provide exact deployment instructions, required environment variables, required Google Cloud services, and any manual Firebase configuration.
+
+PHASE 6: FINAL REPORT
+
+Provide a final report containing:
+
+- All critical problems found.
+- All problems fixed.
+- All files created.
+- All files modified.
+- Database migration status.
+- Firebase configuration status.
+- Security status.
+- WebSocket status.
+- PWA status.
+- Build and test results.
+- Remaining limitations.
+- Deployment instructions.
+- Any estimated or actual external service costs.
+
+## 23. STRICT FINAL REQUIREMENTS
+
+Do not mark TeenConnect production-ready merely because npm run build succeeds.
+
+Do not hide errors.
+
+Do not silently skip broken features.
+
+Do not create fake implementations.
+
+Do not delete existing user data.
+
+Do not reset the Firebase project.
+
+Do not expose secrets.
+
+Do not weaken authentication to make testing easier.
+
+Do not make the application publicly available with known critical security vulnerabilities.
+
+Do not deploy automatically before all critical issues are addressed and the required configuration is verified.
+
+If a required external service, credential, database configuration, or permission is unavailable, clearly identify it and explain the exact action required from me.
+
+The final goal is a fully functional, secure, reliable, persistent, scalable, and production-ready TeenConnect application deployed on Google Cloud Run, while preserving its existing identity, features, users, and data.

@@ -92,27 +92,43 @@ export function LivePage() {
 
   useEffect(() => {
     if (!activeRoom || !user) return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-    wsRef.current = ws;
+    let cancelled = false;
+    let socket: WebSocket | null = null;
     setChat([]);
 
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'join', roomId: activeRoom.id, userName: user.displayName }));
-    };
-    ws.onmessage = (ev) => {
+    (async () => {
+      let query = '';
       try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'presence') setPresenceCount(msg.count || 1);
-        else if (msg.type === 'chat') {
-          setChat((prev) => [...prev.slice(-49), { sender: msg.userName, text: msg.text, ts: msg.ts }]);
-        }
+        const ticketRes = await apiFetch<{ ticket?: string }>('/api/auth/ws-ticket', { method: 'POST' });
+        if (ticketRes?.ticket) query = `?ticket=${encodeURIComponent(ticketRes.ticket)}`;
       } catch {
-        // ignore
+        // Fallback to HttpOnly cookie auth
       }
-    };
+      if (cancelled) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws${query}`);
+      socket = ws;
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'join', roomId: activeRoom.id }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'presence') setPresenceCount(msg.count || 1);
+          else if (msg.type === 'chat') {
+            setChat((prev) => [...prev.slice(-49), { sender: msg.userName, text: msg.text, ts: msg.ts }]);
+          }
+        } catch {
+          // ignore
+        }
+      };
+    })();
+
     return () => {
-      ws.close();
+      cancelled = true;
+      socket?.close();
       wsRef.current = null;
     };
   }, [activeRoom, user]);

@@ -27,6 +27,7 @@ import {
   ChevronUp,
   Copy,
 } from 'lucide-react';
+import { SECURITY_QUESTIONS } from '../lib/securityQuestions';
 import { useApp } from '../contexts/AppContext';
 import { apiFetch } from '../lib/api';
 import { uploadMediaFile } from '../lib/utils';
@@ -36,7 +37,8 @@ import { CreatorStudioPage } from './CreatorStudioPage';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { Avatar } from '../components/Avatar';
-import type { AdOrderItem, HelpQuestionItem, UserProfile } from '../types';
+import type { AdOrderItem, HelpQuestionItem, SessionItem, UserProfile } from '../types';
+import { formatRelativeTime } from '../lib/utils';
 
 type SettingsTab =
   | 'account'
@@ -60,8 +62,8 @@ const DEFAULT_NOTIF_PREFS = {
 const HELP_FAQS: Array<{ q: string; a: string; keywords: string[] }> = [
   {
     q: 'How do I install teenConn directly on my computer or phone?',
-    a: 'If you are viewing teenConn inside a preview frame, click "Open to Install" in the left sidebar or Settings → Install / Share to open teenConn in a full browser tab. In Chrome or Edge on Windows/Android/macOS, click "Install App" to open the native installer and add teenConn as a standalone desktop or home-screen app. On iPhone/iPad Safari, tap Share → Add to Home Screen.',
-    keywords: ['install', 'download', 'app', 'device', 'pc', 'windows', 'desktop', 'phone', 'pwa', 'home screen', 'ios'],
+    a: 'Click "Install App" in the footer or Settings → Install / Share and choose Phone or PC. On Phone, Android users can install teenConn right away via Chrome/Edge/Samsung Internet (or download the Android APK build config JSON to package a signed .apk with PWABuilder or Bubblewrap), while iPhone/iPad users follow Safari Share → Add to Home Screen. On PC (Windows/Mac/Linux), Chrome or Edge installs teenConn as a standalone desktop window with a Start Menu or Dock icon.',
+    keywords: ['install', 'download', 'apk', 'android', 'app', 'device', 'pc', 'windows', 'desktop', 'phone', 'pwa', 'home screen', 'ios'],
   },
   {
     q: 'How do Free Ads and Paid Ads work?',
@@ -138,9 +140,24 @@ function findMatchingFaq(question: string): (typeof HELP_FAQS)[number] | null {
 }
 
 export function SettingsPage() {
-  const { user, refreshProfile, showToast, setActiveSection, signOut, rewardShareApp } = useApp();
+  const {
+    user,
+    currentSession,
+    refreshProfile,
+    showToast,
+    setActiveSection,
+    signOut,
+    lockApp,
+    setShareAppModalOpen,
+  } = useApp();
   const [tab, setTab] = useState<SettingsTab>('account');
   const [saving, setSaving] = useState(false);
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [sessionPolicy, setSessionPolicy] = useState<{ inactivityHours: number; rememberMeDays: number }>({
+    inactivityHours: 5,
+    rememberMeDays: 14,
+  });
+  const [loadingSessions, setLoadingSessions] = useState(false);
 
   // Account Details
   const [displayName, setDisplayName] = useState(user?.displayName || '');
@@ -155,6 +172,12 @@ export function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [changingPw, setChangingPw] = useState(false);
+
+  // Security Question (Password Recovery)
+  const [secCurrentPassword, setSecCurrentPassword] = useState('');
+  const [secQuestion, setSecQuestion] = useState<string>(user?.securityQuestion || SECURITY_QUESTIONS[0]);
+  const [secAnswer, setSecAnswer] = useState('');
+  const [savingSec, setSavingSec] = useState(false);
 
   // Privacy
   const [isPrivate, setIsPrivate] = useState(Boolean(user?.isPrivate));
@@ -172,9 +195,34 @@ export function SettingsPage() {
     user?.showTypingIndicator || 'everyone'
   );
   const [hiddenWordsInput, setHiddenWordsInput] = useState((user?.hiddenWords || []).join(', '));
+  const [storyArchiveEnabled, setStoryArchiveEnabled] = useState(user?.storyArchiveEnabled !== false);
+  const [personalizationEnabled, setPersonalizationEnabled] = useState(user?.personalizationEnabled !== false);
+  const [resettingPersonalization, setResettingPersonalization] = useState(false);
   const [blockedIds, setBlockedIds] = useState<string[]>(user?.blockedIds || []);
   const [restrictedIds, setRestrictedIds] = useState<string[]>(user?.restrictedIds || []);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+
+  const loadSessions = async () => {
+    setLoadingSessions(true);
+    try {
+      const res = await apiFetch<{
+        sessions: SessionItem[];
+        policy?: { inactivityHours: number; rememberMeDays: number };
+      }>('/api/auth/sessions');
+      setSessions(res.sessions || []);
+      if (res.policy) setSessionPolicy(res.policy);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingSessions(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'account') {
+      loadSessions();
+    }
+  }, [tab]);
 
   // Notifications
   const [notifPrefs, setNotifPrefs] = useState({
@@ -276,6 +324,37 @@ export function SettingsPage() {
     }
   };
 
+  const handleSaveSecurityQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!secCurrentPassword) {
+      showToast('Enter your current password to update your security question.', 'error');
+      return;
+    }
+    if (secAnswer.trim().length < 2) {
+      showToast('Security answer must be at least 2 characters.', 'error');
+      return;
+    }
+    setSavingSec(true);
+    try {
+      await apiFetch('/api/auth/security-question', {
+        method: 'POST',
+        body: JSON.stringify({
+          currentPassword: secCurrentPassword,
+          securityQuestion: secQuestion,
+          securityAnswer: secAnswer.trim(),
+        }),
+      });
+      setSecCurrentPassword('');
+      setSecAnswer('');
+      await refreshProfile();
+      showToast('Security question saved for password recovery!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not save security question.', 'error');
+    } finally {
+      setSavingSec(false);
+    }
+  };
+
   const handleSaveNotifPrefs = async () => {
     setSaving(true);
     try {
@@ -308,6 +387,8 @@ export function SettingsPage() {
           showActiveStatus,
           showReadReceipts,
           showTypingIndicator,
+          storyArchiveEnabled,
+          personalizationEnabled,
           hiddenWords,
           blockedIds,
           restrictedIds,
@@ -322,28 +403,71 @@ export function SettingsPage() {
     }
   };
 
-  const handleShareApp = async () => {
-    const shareData = {
-      title: 'Join me on teenConn',
-      text: 'Come hang out with me on teenConn — stories, Reels, Face-Offs, Games, moods & live rooms!',
-      url: window.location.origin,
-    };
-    let shared = false;
+  const handleResetPersonalization = async () => {
+    setResettingPersonalization(true);
     try {
-      if (navigator.share) {
-        await navigator.share(shareData);
-        shared = true;
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(window.location.origin);
-        showToast('App link copied to clipboard!', 'success');
-        shared = true;
-      }
+      await apiFetch('/api/auth/personalization/reset', { method: 'POST' });
+      showToast('Recommendation history cleared.', 'success');
     } catch {
-      // cancelled
+      showToast('Could not reset recommendations.', 'error');
+    } finally {
+      setResettingPersonalization(false);
     }
-    if (shared) {
-      await rewardShareApp();
+  };
+
+  const handleRevokeSession = async (sessionId: string) => {
+    try {
+      const res = await apiFetch<{ ok: boolean; signedOutCurrent?: boolean }>(`/api/auth/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      if (res.signedOutCurrent) {
+        await signOut();
+        return;
+      }
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      showToast('Device signed out.', 'success');
+    } catch {
+      showToast('Could not revoke session.', 'error');
     }
+  };
+
+  const handleRevokeOtherSessions = async () => {
+    try {
+      const res = await apiFetch<{ revokedCount: number }>('/api/auth/sessions/revoke-others', {
+        method: 'POST',
+      });
+      await loadSessions();
+      showToast(
+        res.revokedCount > 0
+          ? `Signed out ${res.revokedCount} other ${res.revokedCount === 1 ? 'device' : 'devices'}.`
+          : 'No other active devices found.',
+        'success'
+      );
+    } catch {
+      showToast('Could not sign out other devices.', 'error');
+    }
+  };
+
+  const handleToggleRequirePasswordNext = async (nextVal: boolean) => {
+    try {
+      await apiFetch('/api/auth/session-preferences', {
+        method: 'PATCH',
+        body: JSON.stringify({ requirePasswordNextTime: nextVal, rememberMe: !nextVal }),
+      });
+      await Promise.all([refreshProfile(), loadSessions()]);
+      showToast(
+        nextVal
+          ? 'Password will be required next time you reopen teenConn.'
+          : 'Stay signed in enabled for this device.',
+        'success'
+      );
+    } catch {
+      showToast('Could not update session preference.', 'error');
+    }
+  };
+
+  const handleShareApp = () => {
+    setShareAppModalOpen(true);
   };
 
   const handleAdMediaUpload = async (file: File) => {
@@ -643,6 +767,155 @@ export function SettingsPage() {
             </div>
           </form>
 
+          {/* Security Question for Password Recovery */}
+          <form onSubmit={handleSaveSecurityQuestion} className="tc-card p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="font-display font-bold text-sm flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-[var(--tc-accent)]" /> Security Question
+              </h3>
+              <span
+                className={`text-[11px] font-bold ${
+                  user?.hasSecurityQuestion ? 'text-[var(--tc-accent)]' : 'text-amber-400'
+                }`}
+              >
+                {user?.hasSecurityQuestion ? 'Configured' : 'Not set yet'}
+              </span>
+            </div>
+            <p className="text-xs text-[var(--tc-muted)]">
+              Used to recover your password without email verification codes. Your answer is stored securely as a salted hash and is never shown back.
+            </p>
+            <div className="space-y-2.5">
+              <select
+                value={secQuestion}
+                onChange={(e) => setSecQuestion(e.target.value)}
+                className="tc-input w-full px-3 py-2 text-xs bg-[#181d16]"
+                required
+              >
+                {SECURITY_QUESTIONS.map((q) => (
+                  <option key={q} value={q}>
+                    {q}
+                  </option>
+                ))}
+              </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={secAnswer}
+                  onChange={(e) => setSecAnswer(e.target.value)}
+                  placeholder="New security answer"
+                  className="tc-input px-3 py-2 text-xs"
+                  autoComplete="off"
+                  required
+                />
+                <input
+                  type="password"
+                  value={secCurrentPassword}
+                  onChange={(e) => setSecCurrentPassword(e.target.value)}
+                  placeholder="Confirm with current password"
+                  className="tc-input px-3 py-2 text-xs"
+                  autoComplete="current-password"
+                  required
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button type="submit" disabled={savingSec} className="tc-btn-primary px-5 py-2 text-xs font-bold">
+                {savingSec ? 'Saving...' : 'Save Security Question'}
+              </button>
+            </div>
+          </form>
+
+          {/* Active Sessions & Logged-in Devices */}
+          <div className="tc-card p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display font-bold text-sm flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-[var(--tc-accent)]" /> Active Sessions &amp; Devices
+                </h3>
+                <p className="text-[11px] text-[var(--tc-muted)] mt-0.5">
+                  Stay signed in lasts up to {sessionPolicy.rememberMeDays} days (or {sessionPolicy.inactivityHours}h inactivity when not remembered).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={lockApp}
+                  className="tc-btn-ghost px-3 py-1.5 text-xs font-bold border border-[var(--tc-accent)]/40 text-[var(--tc-accent)] flex items-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5" /> Lock App
+                </button>
+                {sessions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleRevokeOtherSessions}
+                    className="tc-btn-ghost px-3 py-1.5 text-xs font-bold text-amber-300 border border-amber-500/35"
+                  >
+                    Sign Out Others
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <label className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[var(--tc-surface-muted)] border border-[var(--tc-border)] cursor-pointer">
+              <div>
+                <div className="text-xs font-bold">Require password next time</div>
+                <div className="text-[11px] text-[var(--tc-muted)]">
+                  When enabled, closing this browser/app ends persistent login and asks for your password next time.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(currentSession?.requirePasswordNextTime)}
+                onChange={(e) => handleToggleRequirePasswordNext(e.target.checked)}
+                className="w-4 h-4 accent-[var(--tc-accent)] mt-0.5"
+              />
+            </label>
+
+            <div className="space-y-2">
+              {loadingSessions ? (
+                <div className="text-xs text-[var(--tc-muted)] py-3">Loading active devices...</div>
+              ) : sessions.length === 0 ? (
+                <div className="text-xs text-[var(--tc-muted)] py-3">Only this current browser session is active.</div>
+              ) : (
+                sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="p-3 rounded-xl bg-[var(--tc-surface-muted)] border border-[var(--tc-border)] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold flex items-center gap-2 flex-wrap">
+                        <span>{s.deviceLabel}</span>
+                        {s.isCurrent && (
+                          <span className="text-[10px] font-extrabold text-[var(--tc-accent)] uppercase">
+                            This device
+                          </span>
+                        )}
+                        {s.locked && (
+                          <span className="text-[10px] font-extrabold text-amber-300 uppercase">Locked</span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[var(--tc-muted)] mt-0.5">
+                        Last active {formatRelativeTime(s.lastActiveAt)} ·{' '}
+                        {s.requirePasswordNextTime
+                          ? 'Password required next open'
+                          : s.rememberMe
+                          ? 'Persistent login enabled'
+                          : `${s.inactivityHours}h inactivity limit`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeSession(s.id)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-red-500/35 text-red-400 hover:bg-red-500/10 shrink-0"
+                    >
+                      Sign Out
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
           {/* Danger Zone: Deactivate / Delete */}
           <div className="tc-card p-5 space-y-3 border border-red-500/30">
             <h3 className="font-display font-bold text-sm text-red-400 flex items-center gap-1.5">
@@ -744,6 +1017,46 @@ export function SettingsPage() {
               className="w-5 h-5 accent-[var(--tc-accent)] mt-0.5"
             />
           </label>
+
+          <label className="flex items-start justify-between gap-4 p-4 rounded-2xl bg-[var(--tc-surface-muted)] border border-[var(--tc-border)] cursor-pointer">
+            <div>
+              <div className="text-sm font-bold">Auto-archive expired stories</div>
+              <p className="text-xs text-[var(--tc-muted)] mt-0.5">
+                Stories expire from public view after 24 hours and stay safely saved in your private Story Archive.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={storyArchiveEnabled}
+              onChange={(e) => setStoryArchiveEnabled(e.target.checked)}
+              className="w-5 h-5 accent-[var(--tc-accent)] mt-0.5"
+            />
+          </label>
+
+          <div className="p-4 rounded-2xl bg-[var(--tc-surface-muted)] border border-[var(--tc-border)] space-y-2.5">
+            <label className="flex items-start justify-between gap-4 cursor-pointer">
+              <div>
+                <div className="text-sm font-bold">Personalized feed recommendations</div>
+                <p className="text-xs text-[var(--tc-muted)] mt-0.5">
+                  Ranks your For You feed using your likes, comments, saves, follows, and interests. Private messages are never analyzed.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={personalizationEnabled}
+                onChange={(e) => setPersonalizationEnabled(e.target.checked)}
+                className="w-5 h-5 accent-[var(--tc-accent)] mt-0.5"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleResetPersonalization}
+              disabled={resettingPersonalization}
+              className="text-xs font-bold text-[var(--tc-accent)] hover:underline disabled:opacity-60"
+            >
+              {resettingPersonalization ? 'Clearing...' : 'Reset recommendation history'}
+            </button>
+          </div>
 
           <div className="space-y-1.5">
             <label className="text-xs font-bold">Who can mention you (@username)</label>

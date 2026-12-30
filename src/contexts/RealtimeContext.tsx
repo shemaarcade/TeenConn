@@ -224,14 +224,22 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     let closed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connect = () => {
+    const connect = async () => {
+      if (closed) return;
+      let query = '';
+      try {
+        const ticketRes = await apiFetch<{ ticket?: string }>('/api/auth/ws-ticket', { method: 'POST' });
+        if (ticketRes?.ticket) query = `?ticket=${encodeURIComponent(ticketRes.ticket)}`;
+      } catch {
+        // Fallback to HttpOnly cookie on upgrade
+      }
       if (closed) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const ws = new WebSocket(`${proto}//${window.location.host}/ws${query}`);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'call:register', userId: user.uid }));
+        ws.send(JSON.stringify({ type: 'call:register' }));
       };
 
       ws.onmessage = async (ev) => {

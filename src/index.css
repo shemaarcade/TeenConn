@@ -40,6 +40,18 @@ body {
   background-color: var(--tc-canvas);
   color: var(--tc-ink);
   overflow-x: hidden;
+  overscroll-behavior-y: none;
+}
+
+.tc-scroll-smooth {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}
+
+.tc-post-card-perf {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 460px;
 }
 
 h1, h2, h3, .font-display {

@@ -27,6 +27,31 @@ import { ConfirmModal } from './ConfirmModal';
 import { VibeBadge } from './VibeBadge';
 import { LikesModal } from './LikesModal';
 
+// Shared cache so mounted PostCards do not fire N parallel /api/users requests during feed load
+let cachedUsersData: UserProfile[] | null = null;
+let cachedUsersAt = 0;
+let cachedUsersInflight: Promise<UserProfile[]> | null = null;
+const USERS_CACHE_TTL_MS = 60_000;
+
+function fetchUsersCached(): Promise<UserProfile[]> {
+  if (cachedUsersData && Date.now() - cachedUsersAt < USERS_CACHE_TTL_MS) {
+    return Promise.resolve(cachedUsersData);
+  }
+  if (!cachedUsersInflight) {
+    cachedUsersInflight = apiFetch<{ users: UserProfile[] }>('/api/users')
+      .then((res) => {
+        cachedUsersData = res.users || [];
+        cachedUsersAt = Date.now();
+        return cachedUsersData;
+      })
+      .catch(() => cachedUsersData || [])
+      .finally(() => {
+        cachedUsersInflight = null;
+      });
+  }
+  return cachedUsersInflight;
+}
+
 export function PostCard({
   post,
   onUpdated,
@@ -71,26 +96,33 @@ export function PostCard({
   const [commentInput, setCommentInput] = useState('');
   const [replyingTo, setReplyingTo] = useState<{ id: string; username: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>(() => cachedUsersData || []);
+  const [isInView, setIsInView] = useState(false);
 
   const cardRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const inViewRef = useRef<boolean>(false);
+  const playTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
   const holdTimerRef = useRef<number | null>(null);
+  const holdOriginRef = useRef<{ x: number; y: number } | null>(null);
   const mediaIdRef = useRef<string>(`post-${post.id}-${Math.random().toString(36).slice(2, 7)}`);
 
   useEffect(() => {
     setLocalPost(post);
   }, [post]);
 
-  // Load users for @mention lookup & clickable mentions
+  // Load users once via shared cache for @mention lookup & clickable mentions
   useEffect(() => {
     if (!commentsOpen && !localPost.content?.includes('@')) return;
-    apiFetch<{ users: UserProfile[] }>('/api/users')
-      .then((res) => setAllUsers(res.users || []))
-      .catch(() => {});
+    let active = true;
+    fetchUsersCached().then((users) => {
+      if (active) setAllUsers(users);
+    });
+    return () => {
+      active = false;
+    };
   }, [commentsOpen, localPost.content]);
 
   // Listen for global pause signal (tab change, Story opened, another video started)
@@ -98,6 +130,10 @@ export function PostCard({
     const onPauseMedia = (ev: Event) => {
       const exceptId = (ev as CustomEvent<{ exceptId?: string }>).detail?.exceptId || '';
       if (exceptId && exceptId === mediaIdRef.current) return;
+      if (playTimerRef.current) {
+        clearTimeout(playTimerRef.current);
+        playTimerRef.current = null;
+      }
       if (videoRef.current && !videoRef.current.paused) {
         videoRef.current.pause();
       }
@@ -112,12 +148,16 @@ export function PostCard({
   // Immediately pause when a Story viewer opens
   useEffect(() => {
     if (isStoryOpen) {
+      if (playTimerRef.current) {
+        clearTimeout(playTimerRef.current);
+        playTimerRef.current = null;
+      }
       videoRef.current?.pause();
       audioRef.current?.pause();
     }
   }, [isStoryOpen]);
 
-  // Auto-play attached song & video strictly when card is in view AND no Story is open
+  // Lazily create & auto-play attached song/video strictly when card settles in view
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
@@ -125,31 +165,49 @@ export function PostCard({
     const hasVideo = localPost.mediaType === 'video' && Boolean(localPost.mediaUrl);
     if (!hasAudio && !hasVideo) return;
 
-    let audio: HTMLAudioElement | null = null;
-    if (hasAudio && localPost.music?.previewUrl) {
-      audio = new Audio(localPost.music.previewUrl);
-      audio.loop = true;
-      audio.volume = 0.5;
-      audio.muted = globalMuted;
-      audioRef.current = audio;
-    }
+    const ensureAudio = () => {
+      if (!audioRef.current && localPost.music?.previewUrl) {
+        const audio = new Audio(localPost.music.previewUrl);
+        audio.preload = 'none';
+        audio.loop = true;
+        audio.volume = 0.5;
+        audio.muted = globalMuted;
+        audioRef.current = audio;
+      }
+      return audioRef.current;
+    };
 
     const observer = new IntersectionObserver(
       ([entry]) => {
         const visible = entry.isIntersecting && entry.intersectionRatio >= 0.6;
         inViewRef.current = visible;
+        setIsInView(visible);
+
+        if (playTimerRef.current) {
+          clearTimeout(playTimerRef.current);
+          playTimerRef.current = null;
+        }
+
         if (visible && !isStoryOpen) {
-          if (audio) {
-            pauseAllMedia(mediaIdRef.current);
-            audio.play().catch(() => {});
-          }
-          if (videoRef.current) {
-            pauseAllMedia(mediaIdRef.current);
-            videoRef.current.play().catch(() => {});
-          }
+          // Wait briefly so rapid scrolling never triggers media decoders mid-swipe
+          playTimerRef.current = window.setTimeout(() => {
+            if (!inViewRef.current) return;
+            const audio = hasAudio ? ensureAudio() : null;
+            if (audio || videoRef.current) {
+              pauseAllMedia(mediaIdRef.current);
+            }
+            if (audio) {
+              audio.muted = globalMuted;
+              audio.play().catch(() => {});
+            }
+            if (videoRef.current) {
+              videoRef.current.muted = globalMuted;
+              videoRef.current.play().catch(() => {});
+            }
+          }, 220);
         } else {
-          if (audio) audio.pause();
-          if (videoRef.current) videoRef.current.pause();
+          audioRef.current?.pause();
+          videoRef.current?.pause();
         }
       },
       { threshold: [0, 0.6] }
@@ -158,8 +216,13 @@ export function PostCard({
 
     return () => {
       observer.disconnect();
-      if (audio) {
-        audio.pause();
+      if (playTimerRef.current) {
+        clearTimeout(playTimerRef.current);
+        playTimerRef.current = null;
+      }
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
         audioRef.current = null;
       }
       if (videoRef.current) {
@@ -316,15 +379,24 @@ export function PostCard({
     }
   };
 
-  // Long-press 3 seconds to open Share / Save / Put on Story menu
-  const startHold = () => {
+  // Long-press 3 seconds to open Share / Save / Put on Story menu (cancelled immediately when scrolling)
+  const startHold = (e: React.PointerEvent) => {
     clearHold();
+    holdOriginRef.current = { x: e.clientX, y: e.clientY };
     holdTimerRef.current = window.setTimeout(() => {
       setLongPressMenuOpen(true);
     }, 3000);
   };
 
+  const moveHold = (e: React.PointerEvent) => {
+    if (!holdOriginRef.current || !holdTimerRef.current) return;
+    if (Math.hypot(e.clientX - holdOriginRef.current.x, e.clientY - holdOriginRef.current.y) > 8) {
+      clearHold();
+    }
+  };
+
   const clearHold = () => {
+    holdOriginRef.current = null;
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
@@ -374,10 +446,11 @@ export function PostCard({
       <article
         ref={cardRef}
         onPointerDown={startHold}
+        onPointerMove={moveHold}
         onPointerUp={clearHold}
         onPointerLeave={clearHold}
         onPointerCancel={clearHold}
-        className="tc-card overflow-hidden transition-colors select-none sm:select-auto"
+        className="tc-card tc-post-card-perf overflow-hidden touch-pan-y"
       >
         {/* Top Author Row */}
         <div className="flex items-center justify-between gap-2 px-3 py-2 relative">
@@ -519,6 +592,7 @@ export function PostCard({
                 src={mediaUrl}
                 controls
                 playsInline
+                preload="metadata"
                 loop
                 muted={globalMuted}
                 onPlay={() => pauseAllMedia(mediaIdRef.current)}
@@ -549,7 +623,7 @@ export function PostCard({
                   e.stopPropagation();
                   setGlobalMuted((m) => !m);
                 }}
-                className="absolute top-3 right-3 z-20 p-2 rounded-full bg-black/65 backdrop-blur-md text-white hover:text-[var(--tc-accent)]"
+                className="absolute top-3 right-3 z-20 p-2 rounded-full bg-black/75 text-white hover:text-[var(--tc-accent)]"
                 aria-label={globalMuted ? 'Unmute song' : 'Mute song'}
               >
                 {globalMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-[var(--tc-accent)]" />}
@@ -618,10 +692,10 @@ export function PostCard({
                     <img
                       src={localPost.music.artworkUrl}
                       alt=""
-                      className={`w-full h-full object-cover ${!globalMuted ? 'tc-disc-spin' : ''}`}
+                      className={`w-full h-full object-cover ${isInView && !globalMuted ? 'tc-disc-spin' : ''}`}
                     />
                   ) : (
-                    <Music2 className={`w-3.5 h-3.5 text-[var(--tc-accent)] ${!globalMuted ? 'tc-disc-spin' : ''}`} />
+                    <Music2 className={`w-3.5 h-3.5 text-[var(--tc-accent)] ${isInView && !globalMuted ? 'tc-disc-spin' : ''}`} />
                   )}
                 </button>
               )}
@@ -659,7 +733,7 @@ export function PostCard({
                 className="inline-flex items-center gap-2 pl-3 pr-2 py-1 text-xs text-[var(--tc-ink)] hover:text-[var(--tc-accent)] min-w-0"
                 title="View song details & use in Story, Post, or Reel"
               >
-                <Music2 className={`w-3.5 h-3.5 text-[var(--tc-accent)] shrink-0 ${!globalMuted ? 'tc-disc-spin' : ''}`} />
+                <Music2 className={`w-3.5 h-3.5 text-[var(--tc-accent)] shrink-0 ${isInView && !globalMuted ? 'tc-disc-spin' : ''}`} />
                 <span className="font-semibold truncate max-w-[175px]">{localPost.music.title}</span>
                 <span className="text-[var(--tc-muted)] truncate max-w-[115px]">— {localPost.music.artist}</span>
               </button>

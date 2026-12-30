@@ -24,7 +24,7 @@ export function ReelsPage() {
   }, []);
 
   return (
-    <div className="max-w-lg mx-auto h-[calc(100dvh-7.5rem)] flex flex-col gap-3">
+    <div className="max-w-lg mx-auto h-[calc(100dvh-8rem)] min-h-0 flex flex-col gap-3">
       {/* Compact Header: User avatar with + Reel badge & hover-expand + icon */}
       <div className="flex items-center justify-between shrink-0 px-1">
         <div className="flex items-center gap-3">
@@ -87,7 +87,7 @@ export function ReelsPage() {
           </button>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto snap-y snap-mandatory space-y-4 pr-0.5 pb-4 no-scrollbar">
+        <div className="flex-1 min-h-0 overflow-y-auto snap-y snap-proximity tc-scroll-smooth space-y-4 pr-0.5 pb-6 no-scrollbar">
           {reels.map((r, idx) => {
             const adAfter =
               sponsoredAds.length > 0 && (idx + 1) % 2 === 0

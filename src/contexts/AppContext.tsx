@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiFetch, setAuthToken } from '../lib/api';
 import { translateLabel } from '../lib/languages';
-import type { CookieConsent, ImageEditState, MusicTrackInfo, NavSection, PlatformSettings, StoryItem, UserProfile } from '../types';
+import type { CookieConsent, ImageEditState, MusicTrackInfo, NavSection, PlatformSettings, SessionItem, StoryItem, UserProfile } from '../types';
 import { SongDetailsModal } from '../components/SongDetailsModal';
 
 export interface StoryDraft {
@@ -20,15 +20,33 @@ export interface ToastMessage {
 }
 
 export interface SignupPayload {
-  displayName: string;
+  firstName: string;
+  lastName: string;
+  displayName?: string;
   username: string;
-  email?: string;
-  phone?: string;
+  email: string;
+  phone: string;
   birthDate: string;
   password: string;
+  confirmPassword: string;
+  securityQuestion: string;
+  securityAnswer: string;
   gender?: string;
   broadLocation?: string;
   bio?: string;
+}
+
+export interface OtpChallengeInfo {
+  requiresOtp: true;
+  purpose: 'signup' | 'login' | 'reset' | 'change_contact';
+  challengeId: string;
+  channel: 'email' | 'phone';
+  maskedDestination: string;
+  expiresInSec?: number;
+  emailSent?: boolean;
+  deliveryProvider?: string;
+  messageId?: string;
+  message: string;
 }
 
 const DEFAULT_SETTINGS: PlatformSettings = {
@@ -63,6 +81,8 @@ interface AppContextValue {
   authReady: boolean;
   user: UserProfile | null;
   profile: UserProfile | null;
+  currentSession: SessionItem | null;
+  isLocked: boolean;
   isAdmin: boolean;
   isSuperAdmin: boolean;
   activeSection: NavSection;
@@ -84,9 +104,18 @@ interface AppContextValue {
   settings: PlatformSettings;
   refreshSettings: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  signUp: (payload: SignupPayload) => Promise<void>;
-  logIn: (identifier: string, password: string) => Promise<void>;
+  signUp: (payload: SignupPayload) => Promise<OtpChallengeInfo | void>;
+  logIn: (
+    identifier: string,
+    password: string,
+    opts?: { rememberMe?: boolean; requirePasswordNextTime?: boolean }
+  ) => Promise<OtpChallengeInfo | void>;
+  verifyOtpCode: (challengeId: string, code: string) => Promise<void>;
   signOut: () => Promise<void>;
+  lockApp: () => Promise<void>;
+  unlockApp: (password: string) => Promise<void>;
+  shareAppModalOpen: boolean;
+  setShareAppModalOpen: (v: boolean) => void;
   darkMode: boolean;
   toggleDarkMode: () => void;
   language: string;
@@ -131,6 +160,9 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [currentSession, setCurrentSession] = useState<SessionItem | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
+  const [shareAppModalOpen, setShareAppModalOpen] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('home');
   const [activeProfileUid, setActiveProfileUid] = useState<string | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -326,11 +358,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     try {
-      const data = await apiFetch<{ user: UserProfile | null; token?: string }>('/api/auth/me');
+      const data = await apiFetch<{ user: UserProfile | null; token?: string; locked?: boolean; session?: SessionItem | null }>(
+        '/api/auth/me'
+      );
       if (data.token) setAuthToken(data.token);
+      setCurrentSession(data.session || null);
+      setIsLocked(Boolean(data.locked && data.user));
       setUser(data.user || null);
     } catch {
       setUser(null);
+      setCurrentSession(null);
+      setIsLocked(false);
     }
   }, []);
 
@@ -359,7 +397,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [user]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || isLocked) return;
     refreshUnreadCount();
     refreshActiveStoryAuthors();
     const timer = setInterval(() => {
@@ -367,31 +405,104 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       refreshActiveStoryAuthors();
     }, 12000);
     return () => clearInterval(timer);
-  }, [user, refreshUnreadCount, refreshActiveStoryAuthors]);
+  }, [user, isLocked, refreshUnreadCount, refreshActiveStoryAuthors]);
 
-  const signUp = async (payload: SignupPayload) => {
-    const data = await apiFetch<{ user: UserProfile; token: string }>('/api/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  const completeSignedInSession = (data: {
+    user: UserProfile;
+    token: string;
+    session?: SessionItem | null;
+    isNewAccount?: boolean;
+  }) => {
     setAuthToken(data.token);
     setUser(data.user);
+    setCurrentSession(data.session || null);
+    setIsLocked(false);
     rememberAccount(data.user);
     setActiveSection('home');
-    showToast(`Welcome to teenConn, ${data.user.displayName}!`, 'success');
+    if (data.user.isBirthday && !data.isNewAccount) setBirthdayModalOpen(true);
+    showToast(
+      data.isNewAccount
+        ? `Welcome to teenConn, ${data.user.displayName}!`
+        : `Welcome back, @${data.user.username}!`,
+      'success'
+    );
   };
 
-  const logIn = async (identifier: string, password: string) => {
-    const data = await apiFetch<{ user: UserProfile; token: string }>('/api/auth/login', {
+  const signUp = async (payload: SignupPayload): Promise<OtpChallengeInfo | void> => {
+    const data = await apiFetch<OtpChallengeInfo | { user: UserProfile; token: string; session?: SessionItem | null }>(
+      '/api/auth/signup',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if ('requiresOtp' in data) {
+      return data;
+    }
+    completeSignedInSession({ ...data, isNewAccount: true });
+  };
+
+  const logIn = async (
+    identifier: string,
+    password: string,
+    opts?: { rememberMe?: boolean; requirePasswordNextTime?: boolean }
+  ): Promise<OtpChallengeInfo | void> => {
+    const data = await apiFetch<OtpChallengeInfo | { user: UserProfile; token: string; session?: SessionItem | null }>(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          identifier,
+          password,
+          rememberMe: opts?.rememberMe !== false,
+          requirePasswordNextTime: Boolean(opts?.requirePasswordNextTime),
+        }),
+      }
+    );
+    if ('requiresOtp' in data) {
+      return data;
+    }
+    completeSignedInSession(data);
+  };
+
+  const verifyOtpCode = async (challengeId: string, code: string) => {
+    const data = await apiFetch<{ user: UserProfile; token: string; isNewAccount?: boolean }>('/api/auth/verify-otp', {
       method: 'POST',
-      body: JSON.stringify({ identifier, password }),
+      body: JSON.stringify({ challengeId, code }),
     });
-    setAuthToken(data.token);
-    setUser(data.user);
-    rememberAccount(data.user);
-    setActiveSection('home');
-    if (data.user.isBirthday) setBirthdayModalOpen(true);
-    showToast(`Welcome back, @${data.user.username}!`, 'success');
+    completeSignedInSession(data);
+  };
+
+  const lockApp = async () => {
+    pauseAllMedia();
+    try {
+      const res = await apiFetch<{ locked: boolean; token?: string; session?: SessionItem | null }>('/api/auth/lock', {
+        method: 'POST',
+      });
+      if (res.token) setAuthToken(res.token);
+      if (res.session) setCurrentSession(res.session);
+      setIsLocked(true);
+      showToast('App locked. Enter your password to unlock.', 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not lock app.', 'error');
+    }
+  };
+
+  const unlockApp = async (password: string) => {
+    const res = await apiFetch<{
+      locked: boolean;
+      token: string;
+      user: UserProfile;
+      session?: SessionItem | null;
+    }>('/api/auth/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    if (res.token) setAuthToken(res.token);
+    setUser(res.user);
+    setCurrentSession(res.session || null);
+    setIsLocked(false);
+    showToast('Welcome back — session unlocked.', 'success');
   };
 
   const signOut = async () => {
@@ -403,6 +514,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     setAuthToken(null);
     setUser(null);
+    setCurrentSession(null);
+    setIsLocked(false);
     setActiveSection('home');
     setActiveProfileUid(null);
     setActiveConversationId(null);
@@ -519,6 +632,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authReady,
         user,
         profile: user,
+        currentSession,
+        isLocked,
         isAdmin,
         isSuperAdmin,
         activeSection,
@@ -542,7 +657,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         refreshProfile,
         signUp,
         logIn,
+        verifyOtpCode,
         signOut,
+        lockApp,
+        unlockApp,
+        shareAppModalOpen,
+        setShareAppModalOpen,
         darkMode,
         toggleDarkMode,
         language,

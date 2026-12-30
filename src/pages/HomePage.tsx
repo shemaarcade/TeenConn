@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Radio, Sparkles, RefreshCw } from 'lucide-react';
+import { Plus, Radio, Sparkles, RefreshCw, Flame, Users, Compass } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { apiFetch } from '../lib/api';
-import type { PostItem, StoryItem } from '../types';
+import type { CommunityItem, PostItem, StoryItem, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
 import { PostCard } from '../components/PostCard';
 import { StoryViewer } from '../components/StoryViewer';
@@ -16,9 +16,14 @@ interface StoryGroup {
 }
 
 export function HomePage() {
-  const { user, setActiveSection, openCreateStoryWithDraft, showToast, t } = useApp();
-  const [tab, setTab] = useState<'foryou' | 'following'>('foryou');
-  const [posts, setPosts] = useState<PostItem[]>([]);
+  const { user, setActiveSection, openUserProfile, openCreateStoryWithDraft, showToast, t } = useApp();
+  const [tab, setTab] = useState<'foryou' | 'trending' | 'following'>('foryou');
+  const [forYouPosts, setForYouPosts] = useState<PostItem[]>([]);
+  const [trendingPosts, setTrendingPosts] = useState<PostItem[]>([]);
+  const [followingPosts, setFollowingPosts] = useState<PostItem[]>([]);
+  const [suggestedAccounts, setSuggestedAccounts] = useState<UserProfile[]>([]);
+  const [suggestedGroups, setSuggestedGroups] = useState<CommunityItem[]>([]);
+  const [personalizationEnabled, setPersonalizationEnabled] = useState(true);
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [dailyDrop, setDailyDrop] = useState<{ dateKey: string; theme: string; responsesCount: number } | null>(null);
   const [followingSet, setFollowingSet] = useState<Set<string>>(new Set());
@@ -29,14 +34,25 @@ export function HomePage() {
   const loadFeed = useCallback(async () => {
     setLoading(true);
     try {
-      const [postRes, storyRes, usersRes, dropRes] = await Promise.all([
-        apiFetch<{ posts: PostItem[] }>('/api/posts'),
+      const [discoverRes, storyRes, usersRes, dropRes] = await Promise.all([
+        apiFetch<{
+          personalizationEnabled: boolean;
+          forYou: PostItem[];
+          trending: PostItem[];
+          following: PostItem[];
+          suggestedAccounts: UserProfile[];
+          suggestedGroups: CommunityItem[];
+        }>('/api/discover'),
         apiFetch<{ stories: StoryItem[] }>('/api/stories'),
         apiFetch<{ users: Array<{ uid: string; isFollowing?: boolean }> }>('/api/users').catch(() => ({ users: [] })),
         apiFetch<{ dateKey: string; theme: string; responsesCount: number }>('/api/daily-drop').catch(() => null),
       ]);
-      // Reels live exclusively in the Reels section (and Profile -> Reels)
-      setPosts((postRes.posts || []).filter((p) => p.kind !== 'reel'));
+      setForYouPosts((discoverRes.forYou || []).filter((p) => p.kind !== 'reel'));
+      setTrendingPosts((discoverRes.trending || []).filter((p) => p.kind !== 'reel'));
+      setFollowingPosts((discoverRes.following || []).filter((p) => p.kind !== 'reel'));
+      setSuggestedAccounts(discoverRes.suggestedAccounts || []);
+      setSuggestedGroups(discoverRes.suggestedGroups || []);
+      setPersonalizationEnabled(discoverRes.personalizationEnabled !== false);
       setStories(storyRes.stories || []);
       setDailyDrop(dropRes);
       setFollowingSet(new Set((usersRes.users || []).filter((u) => u.isFollowing).map((u) => u.uid)));
@@ -51,7 +67,6 @@ export function HomePage() {
     loadFeed();
   }, [loadFeed]);
 
-  // Group multiple stories from the SAME user into ONE story ring on Home!
   const { storyGroups, orderedStories, groupStartIndex } = useMemo(() => {
     const map = new Map<string, StoryGroup>();
     stories.forEach((s) => {
@@ -68,7 +83,6 @@ export function HomePage() {
       }
     });
     const groups = Array.from(map.values());
-    // Put current user's story group first if present
     groups.sort((a, b) => (a.authorId === user?.uid ? -1 : b.authorId === user?.uid ? 1 : 0));
     const ordered: StoryItem[] = [];
     const startMap: Record<string, number> = {};
@@ -104,28 +118,61 @@ export function HomePage() {
     setStories((prev) => prev.filter((s) => s.id !== id));
   }, []);
 
+  const updatePostInLists = (updated: PostItem) => {
+    const mapFn = (list: PostItem[]) => list.map((p) => (p.id === updated.id ? updated : p));
+    setForYouPosts(mapFn);
+    setTrendingPosts(mapFn);
+    setFollowingPosts(mapFn);
+  };
+
+  const removePostFromLists = (id: string) => {
+    const filterFn = (list: PostItem[]) => list.filter((p) => p.id !== id);
+    setForYouPosts(filterFn);
+    setTrendingPosts(filterFn);
+    setFollowingPosts(filterFn);
+  };
+
   const visiblePosts =
-    tab === 'following'
-      ? posts.filter((p) => followingSet.has(p.authorId) || p.authorId === user?.uid)
-      : posts;
+    tab === 'following' ? followingPosts : tab === 'trending' ? trendingPosts : forYouPosts;
 
   return (
     <div className="max-w-xl mx-auto space-y-3.5">
-      {/* Top Feed Header: Following | For you (NO "New post" button) */}
-      <div className="flex items-center justify-between gap-3">
+      {/* Top Feed Header: Following | For You | Trending */}
+      <div className="flex items-center justify-between gap-2">
         <button
           onClick={() => setActiveSection('live')}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] text-xs font-bold hover:border-[var(--tc-accent)]"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] text-xs font-bold hover:border-[var(--tc-accent)] shrink-0"
           title="Live Experiences"
         >
           <Radio className="w-4 h-4 text-[var(--tc-accent)]" />
           <span className="hidden sm:inline">LIVE</span>
         </button>
 
-        <div className="flex items-center gap-5">
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => setTab('foryou')}
+            className={`text-sm font-bold pb-1 border-b-2 transition-colors whitespace-nowrap ${
+              tab === 'foryou'
+                ? 'border-[var(--tc-accent)] text-[var(--tc-ink)]'
+                : 'border-transparent text-[var(--tc-muted)] hover:text-[var(--tc-ink)]'
+            }`}
+          >
+            {t('forYou', 'For You')}
+          </button>
+          <button
+            onClick={() => setTab('trending')}
+            className={`text-sm font-bold pb-1 border-b-2 transition-colors flex items-center gap-1 whitespace-nowrap ${
+              tab === 'trending'
+                ? 'border-[var(--tc-accent)] text-[var(--tc-ink)]'
+                : 'border-transparent text-[var(--tc-muted)] hover:text-[var(--tc-ink)]'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5 text-[var(--tc-accent)]" />
+            <span>Trending</span>
+          </button>
           <button
             onClick={() => setTab('following')}
-            className={`text-sm font-bold pb-1 border-b-2 transition-colors ${
+            className={`text-sm font-bold pb-1 border-b-2 transition-colors whitespace-nowrap ${
               tab === 'following'
                 ? 'border-[var(--tc-accent)] text-[var(--tc-ink)]'
                 : 'border-transparent text-[var(--tc-muted)] hover:text-[var(--tc-ink)]'
@@ -133,28 +180,19 @@ export function HomePage() {
           >
             {t('following', 'Following')}
           </button>
-          <button
-            onClick={() => setTab('foryou')}
-            className={`text-sm font-bold pb-1 border-b-2 transition-colors ${
-              tab === 'foryou'
-                ? 'border-[var(--tc-accent)] text-[var(--tc-ink)]'
-                : 'border-transparent text-[var(--tc-muted)] hover:text-[var(--tc-ink)]'
-            }`}
-          >
-            {t('forYou', 'For you')}
-          </button>
         </div>
 
         <button
           onClick={loadFeed}
-          className="p-2 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] text-[var(--tc-muted)] hover:text-[var(--tc-accent)]"
+          className="p-2 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] text-[var(--tc-muted)] hover:text-[var(--tc-accent)] shrink-0"
           aria-label="Refresh feed"
+          title="Refresh recommendations"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      {/* Grouped Story Rings — ONE ring per person, containing ALL of their active stories! */}
+      {/* Grouped Story Rings */}
       <div className="flex items-start gap-3.5 overflow-x-auto pb-2 px-0.5">
         <button
           onClick={() => setActiveSection('create')}
@@ -210,7 +248,7 @@ export function HomePage() {
         )}
       </div>
 
-      {/* The Daily Drop — Surprise Theme inside Stories */}
+      {/* The Daily Drop */}
       {dailyDrop && (() => {
         const dropStories = stories.filter(
           (s) => s.dailyDropDate === dailyDrop.dateKey || (s.dailyDropTheme && s.dailyDropTheme === dailyDrop.theme)
@@ -256,6 +294,53 @@ export function HomePage() {
         );
       })()}
 
+      {/* Suggested Accounts Strip (Personalized Discovery) */}
+      {tab === 'foryou' && suggestedAccounts.length > 0 && (
+        <div className="tc-card p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--tc-accent)]">
+              <Users className="w-3.5 h-3.5" />
+              <span>{personalizationEnabled ? 'Suggested for you' : 'Discover people'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSection('friends')}
+              className="text-[11px] text-[var(--tc-muted)] hover:text-[var(--tc-accent)] font-semibold"
+            >
+              See all
+            </button>
+          </div>
+          <div className="flex gap-2.5 overflow-x-auto pb-1">
+            {suggestedAccounts.slice(0, 6).map((acc) => {
+              const isFollowed = followingSet.has(acc.uid);
+              return (
+                <div
+                  key={acc.uid}
+                  className="min-w-[130px] rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-muted)] p-2.5 flex flex-col items-center text-center gap-1.5 shrink-0"
+                >
+                  <button type="button" onClick={() => openUserProfile(acc.uid)} className="flex flex-col items-center gap-1">
+                    <Avatar name={acc.displayName} photoUrl={acc.photoUrl} size={42} />
+                    <div className="text-xs font-bold truncate max-w-[110px]">{acc.displayName}</div>
+                    <div className="text-[10px] text-[var(--tc-muted)] truncate max-w-[110px]">@{acc.username}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFollowToggle(acc.uid)}
+                    className={`w-full py-1 rounded-lg text-[10px] font-extrabold transition ${
+                      isFollowed
+                        ? 'border border-[var(--tc-border)] text-[var(--tc-muted)]'
+                        : 'bg-[var(--tc-accent)] text-[var(--tc-accent-ink)]'
+                    }`}
+                  >
+                    {isFollowed ? 'Following' : 'Follow'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Feed Stream */}
       {loading ? (
         <div className="space-y-4">
@@ -269,11 +354,15 @@ export function HomePage() {
             <Plus className="w-6 h-6 text-[var(--tc-accent)]" />
           </div>
           <h3 className="font-display font-bold text-lg">
-            {tab === 'following' ? 'Your following feed is quiet' : 'Be the first to share on teenConn'}
+            {tab === 'following'
+              ? 'Your following feed is quiet'
+              : tab === 'trending'
+              ? 'No trending posts yet'
+              : 'Be the first to share on teenConn'}
           </h3>
           <p className="text-xs text-[var(--tc-muted)] max-w-sm mx-auto">
             {tab === 'following'
-              ? 'Follow friends from your contacts or switch to For you to explore.'
+              ? 'Follow friends from your contacts or switch to For You to explore.'
               : 'Tap the + button in the navigation bar to snap a photo, add a song, and share with your crew.'}
           </p>
         </div>
@@ -285,13 +374,44 @@ export function HomePage() {
               post={post}
               followingSet={followingSet}
               onFollowToggle={handleFollowToggle}
-              onUpdated={(updated) =>
-                setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
-              }
-              onDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
+              onUpdated={updatePostInLists}
+              onDeleted={removePostFromLists}
               onStoryAdded={(st) => setStories((prev) => [st, ...prev])}
             />
           ))}
+        </div>
+      )}
+
+      {/* Suggested Groups */}
+      {tab === 'foryou' && suggestedGroups.length > 0 && (
+        <div className="tc-card p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[var(--tc-accent)]">
+              <Compass className="w-3.5 h-3.5" /> Suggested Groups
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSection('communities')}
+              className="text-[11px] text-[var(--tc-muted)] hover:text-[var(--tc-accent)] font-semibold"
+            >
+              Browse all
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {suggestedGroups.slice(0, 4).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setActiveSection('communities')}
+                className="p-3 rounded-xl border border-[var(--tc-border)] bg-[var(--tc-surface-muted)] hover:border-[var(--tc-accent)] text-left transition"
+              >
+                <div className="text-xs font-bold truncate">{g.name}</div>
+                <div className="text-[10px] text-[var(--tc-muted)] truncate mt-0.5">
+                  {g.category} · {g.membersCount} members
+                </div>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
