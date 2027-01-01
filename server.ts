@@ -81,10 +81,31 @@ function loadSessionSecret(): string {
 const SESSION_SECRET = loadSessionSecret();
 const SESSION_COOKIE = 'tc_session';
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getCleanGeminiKey(): string {
+  const raw = String(process.env.GEMINI_API_KEY || '').trim();
+  if (
+    (raw.startsWith('"') && raw.endsWith('"')) ||
+    (raw.startsWith("'") && raw.endsWith("'"))
+  ) {
+    return raw.slice(1, -1).trim();
+  }
+  return raw;
+}
+
+let cachedGeminiKey = '';
+let cachedGeminiClient: GoogleGenAI | null = null;
+function getGeminiClient(): GoogleGenAI | null {
+  const key = getCleanGeminiKey();
+  if (!key) return null;
+  if (!cachedGeminiClient || cachedGeminiKey !== key) {
+    cachedGeminiKey = key;
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGeminiClient;
+}
 
 // ------------------------------------------------------------
 // Persistent Store (Atomic JSON DB)
@@ -1098,7 +1119,7 @@ app.get('/api/health', async (_req: Request, res: Response) => {
     dbConfigured: storage.dbConfigured,
     media: storage.media,
     s3Configured: storage.s3Configured,
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    aiConfigured: Boolean(getCleanGeminiKey()),
     emailConfigured: hasEmailProvider(),
     emailProvider: getActiveEmailProvider(),
     smsConfigured: hasSmsProvider(),
@@ -5713,7 +5734,7 @@ app.get('/api/admin/system-status', requireAdmin, (_req: Request, res: Response)
       activeSessions,
     },
     providers: {
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      aiConfigured: Boolean(getCleanGeminiKey()),
       emailConfigured: hasEmailProvider(),
       smsConfigured: hasSmsProvider(),
     },
@@ -5844,7 +5865,10 @@ async function searchWikimediaImages(query: string): Promise<Array<{ url: string
     const endpoint = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=4&gsrsearch=${encodeURIComponent(
       clean
     )}&prop=imageinfo&iiprop=url|mime&iiurlwidth=640&format=json&origin=*`;
-    const resp = await fetch(endpoint, { headers: { 'User-Agent': 'teenConn-app/1.0' } });
+    const resp = await fetch(endpoint, {
+      headers: { 'User-Agent': 'teenConn-app/1.0' },
+      signal: AbortSignal.timeout(3_000),
+    });
     if (!resp.ok) return [];
     const data: any = await resp.json();
     const pages = Object.values(data?.query?.pages || {}) as any[];
@@ -5868,10 +5892,11 @@ async function searchWikimediaImages(query: string): Promise<Array<{ url: string
 }
 
 app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
-  if (!process.env.GEMINI_API_KEY) {
+  const geminiClient = getGeminiClient();
+  if (!geminiClient) {
     res.status(503).json({
       error:
-        'Ask Vox is not configured yet. Add GEMINI_API_KEY in your server Environment Variables (e.g. Render → Environment) and redeploy.',
+        'Ask Vox is not configured yet. Add GEMINI_API_KEY (exact spelling) in Settings > Secrets or your server Environment Variables (e.g. Render → Environment) and redeploy.',
     });
     return;
   }
@@ -5885,37 +5910,68 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
   const wantsImages = /\b(image|images|photo|photos|pic|pics|picture|pictures|visual|look like|show me|wallpaper|logo|example of)\b/i.test(message);
   const modeHint =
     mode === 'study'
-      ? 'Focus on clear step-by-step educational explanation.'
+      ? 'Focus on a clear, concise step-by-step explanation.'
       : mode === 'caption'
-      ? 'Offer 3-4 original, natural social caption options.'
+      ? 'Offer 3-4 short, original, natural social caption options.'
       : mode === 'creative'
-      ? 'Brainstorm fresh, doable creative project or video ideas.'
+      ? 'Brainstorm fresh, doable creative project or video ideas concisely.'
       : mode === 'translate'
-      ? 'Provide an accurate, natural translation with brief tone note.'
+      ? 'Provide an accurate, natural translation with a brief tone note.'
       : 'Keep responses concise, quick to read, and helpful.';
 
   const contextLines = history.slice(-6).map((m) => `${m.role === 'user' ? 'User' : 'Ask Vox'}: ${m.text}`);
   const inputPrompt = [...(contextLines.length ? ['Previous conversation:', ...contextLines, ''] : []), `User: ${message}`].join('\n');
   const systemInstruction = `${ASK_VOX_INSTRUCTION} ${modeHint}`;
 
+  const startedAt = Date.now();
+  const HARD_DEADLINE_MS = 9_000;
+  const remainingMs = () => Math.max(0, HARD_DEADLINE_MS - (Date.now() - startedAt));
+
+  const isFatalAuthOrQuotaError = (err: unknown): boolean => {
+    const s = Number((err as any)?.status || (err as any)?.statusCode || 0);
+    const bodyText = String((err as any)?.body || '');
+    const msg = `${String((err as any)?.message || '')} ${bodyText}`;
+    return (
+      s === 401 ||
+      s === 403 ||
+      s === 429 ||
+      /api key not valid|api_key_invalid|unauthenticated|access_token_type_unsupported|permission_denied|quota|rate limit|resource_exhausted/i.test(
+        msg
+      )
+    );
+  };
+
   try {
     const withTimeout = <T,>(promise: Promise<T>, ms: number) =>
-      Promise.race<T>([
-        promise,
-        new Promise<T>((_, reject) =>
-          setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), ms)
-        ),
-      ]);
+      new Promise<T>((resolve, reject) => {
+        if (ms <= 0) {
+          reject(new Error('REQUEST_TIMEOUT'));
+          return;
+        }
+        const timer = setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
 
     const runInteraction = async () => {
       const shouldSearch =
         /\b(today|latest|news|current|weather|score|price|who won|release date|2025|2026|2027|search|update)\b/i.test(
           message
         );
+
+      // For real-time/current-info queries, try fast grounded search first (capped at 5.5s)
       if (shouldSearch) {
         try {
           return await withTimeout(
-            ai.interactions.create({
+            geminiClient.interactions.create({
               model: 'gemini-helium',
               input: inputPrompt,
               system_instruction: systemInstruction,
@@ -5923,44 +5979,40 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
               generation_config: { thinking_level: 'minimal' },
               store: false,
             }),
-            12_000
+            Math.min(5_500, remainingMs())
           );
         } catch (searchErr: unknown) {
-          const s = Number((searchErr as any)?.status || (searchErr as any)?.statusCode || 0);
-          const m = String((searchErr as any)?.message || '');
-          if (s === 401 || s === 403 || s === 429 || /api key|quota|rate limit/i.test(m)) {
-            throw searchErr;
-          }
-          console.warn('Ask Vox search call slow/failed, falling back to direct reply:', m || searchErr);
+          if (isFatalAuthOrQuotaError(searchErr)) throw searchErr;
+          console.warn('Ask Vox search skipped (slow/failed):', String((searchErr as any)?.message || searchErr));
         }
       }
+
+      // Primary fast path: gemini-3.5-flash-lite with minimal (zero) thinking for ~1-6s replies
       try {
         return await withTimeout(
-          ai.interactions.create({
-            model: 'gemini-helium',
-            input: inputPrompt,
-            system_instruction: systemInstruction,
-            generation_config: { thinking_level: 'minimal' },
-            store: false,
-          }),
-          14_000
-        );
-      } catch (directErr: unknown) {
-        const s = Number((directErr as any)?.status || (directErr as any)?.statusCode || 0);
-        const m = String((directErr as any)?.message || '');
-        if (s === 401 || s === 403 || s === 429 || /api key|quota|rate limit/i.test(m)) {
-          throw directErr;
-        }
-        console.warn('Ask Vox helium slow/failed, falling back to flash-lite:', m || directErr);
-        return await withTimeout(
-          ai.interactions.create({
+          geminiClient.interactions.create({
             model: 'gemini-3.5-flash-lite',
             input: inputPrompt,
             system_instruction: systemInstruction,
             generation_config: { thinking_level: 'minimal' },
             store: false,
           }),
-          12_000
+          Math.min(shouldSearch ? remainingMs() : 6_000, remainingMs())
+        );
+      } catch (liteErr: unknown) {
+        if (isFatalAuthOrQuotaError(liteErr)) throw liteErr;
+        const left = remainingMs();
+        if (left < 1_500) throw liteErr;
+        console.warn('Ask Vox flash-lite slow/failed, falling back to helium:', String((liteErr as any)?.message || liteErr));
+        return await withTimeout(
+          geminiClient.interactions.create({
+            model: 'gemini-helium',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          }),
+          left
         );
       }
     };
@@ -6017,22 +6069,38 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
       saveDB();
     }
 
-    res.json({ reply, sources, images, model: 'Ask Vox AI', threadId: savedThreadId });
+    res.json({
+      reply,
+      sources,
+      images,
+      model: 'Ask Vox AI',
+      threadId: savedThreadId,
+      elapsedMs: Date.now() - startedAt,
+    });
   } catch (err: unknown) {
     const rawMsg = String((err as any)?.message || '');
+    const bodyMsg = String((err as any)?.body || '');
+    const combined = `${rawMsg} ${bodyMsg}`;
     const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
-    console.error('Ask Vox API error:', rawMsg || err);
+    console.error('Ask Vox API error:', combined.slice(0, 400) || err);
     if (rawMsg === 'REQUEST_TIMEOUT') {
-      res.status(504).json({ error: 'Ask Vox timed out waiting for a reply. Please try again.' });
+      res.status(504).json({ error: 'Ask Vox took longer than 9 seconds and stopped to stay fast. Please try again.' });
       return;
     }
-    if (status === 401 || status === 403 || /api key/i.test(rawMsg)) {
+    if (
+      status === 401 ||
+      status === 403 ||
+      /api key not valid|api_key_invalid|unauthenticated|access_token_type_unsupported|permission_denied/i.test(
+        combined
+      )
+    ) {
       res.status(503).json({
-        error: 'Ask Vox API key is invalid or unauthorized. Please verify GEMINI_API_KEY in server environment variables.',
+        error:
+          'Ask Vox API key was rejected. Check Settings > Secrets (or Render → Environment) and confirm the variable is spelled exactly GEMINI_API_KEY with a valid key from aistudio.google.com.',
       });
       return;
     }
-    if (status === 429 || /rate limit|quota/i.test(rawMsg)) {
+    if (status === 429 || /rate limit|quota|resource_exhausted/i.test(combined)) {
       res.status(429).json({
         error: 'Ask Vox hit a temporary rate limit. Please wait a few seconds and retry.',
       });
