@@ -69,6 +69,8 @@ export function AdminPage() {
   const [userQuery, setUserQuery] = useState('');
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [selectedConvo, setSelectedConvo] = useState<ConversationItem | null>(null);
+  const [adminTempPwd, setAdminTempPwd] = useState('');
+  const [resettingPwd, setResettingPwd] = useState(false);
 
   // Appearance & Branding (no-code)
   const [appName, setAppName] = useState(settings.appName || 'teenConn');
@@ -197,6 +199,27 @@ export function AdminPage() {
       showToast('User updated.', 'success');
     } catch (err: any) {
       showToast(err?.message || 'Update failed.', 'error');
+    }
+  };
+
+  const resetUserPassword = async (uid: string, username: string) => {
+    const tempPwd = adminTempPwd.trim();
+    if (tempPwd.length < 6) {
+      showToast('Temporary password must be at least 6 characters.', 'error');
+      return;
+    }
+    setResettingPwd(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>(`/api/admin/users/${uid}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: tempPwd }),
+      });
+      setAdminTempPwd('');
+      showToast(res.message || `Password reset for @${username}.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not reset password.', 'error');
+    } finally {
+      setResettingPwd(false);
     }
   };
 
@@ -1031,6 +1054,32 @@ export function AdminPage() {
               >
                 {selectedUser.status === 'active' ? 'Suspend' : 'Restore'}
               </button>
+            </div>
+
+            <div className="pt-3 border-t border-[var(--tc-border)] space-y-2">
+              <div className="text-[11px] font-bold text-[var(--tc-muted)]">
+                Reset Password (No Email Needed)
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={adminTempPwd}
+                  onChange={(e) => setAdminTempPwd(e.target.value)}
+                  placeholder="Enter new temporary password (6+ chars)"
+                  className="tc-input flex-1 px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={resettingPwd || adminTempPwd.trim().length < 6}
+                  onClick={() => void resetUserPassword(selectedUser.uid, selectedUser.username)}
+                  className="tc-btn-primary px-3.5 py-2 text-xs font-bold disabled:opacity-50 shrink-0"
+                >
+                  {resettingPwd ? 'Saving...' : 'Reset Password'}
+                </button>
+              </div>
+              <p className="text-[10px] text-[var(--tc-muted)]">
+                Share the temporary password privately with the user. All previous sessions will be signed out.
+              </p>
             </div>
           </div>
         </div>

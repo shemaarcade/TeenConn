@@ -13,6 +13,7 @@ import {
   Link2,
   LogOut,
   MessageCircle,
+  Radio,
   Search,
   Sparkles,
   Swords,
@@ -25,7 +26,7 @@ import { useApp } from '../contexts/AppContext';
 import { apiFetch } from '../lib/api';
 import { buildImageFilterCss, formatRelativeTime, safeUrl, uploadMediaFile } from '../lib/utils';
 import { formatCompactScore, getVibeTier, VIBE_TIERS } from '../lib/vibeTiers';
-import type { FaceOffItem, PostItem, StoryItem, UserProfile } from '../types';
+import type { FaceOffItem, LiveSessionItem, PostItem, StoryItem, UserProfile } from '../types';
 import { Avatar } from '../components/Avatar';
 import { AvatarCropModal } from '../components/AvatarCropModal';
 import { TCLoader } from '../components/TCLoader';
@@ -101,10 +102,12 @@ export function ProfilePage() {
   const [selectedPostModal, setSelectedPostModal] = useState<PostItem | null>(null);
   // vibeScore Milestone Card popover (opened ONLY on click)
   const [showVibeCard, setShowVibeCard] = useState(false);
+  const [activeLiveSession, setActiveLiveSession] = useState<LiveSessionItem | null>(null);
 
   useEffect(() => {
     if (!targetUid) return;
     setTab('posts');
+    setActiveLiveSession(null);
     if (isMe) {
       apiFetch<{ stories: StoryItem[] }>('/api/stories/archive')
         .then((res) => setArchivedStories(res.stories || []))
@@ -119,11 +122,15 @@ export function ProfilePage() {
       apiFetch<{ user: UserProfile & { isFollowing?: boolean } }>(`/api/users/${targetUid}`),
       apiFetch<{ posts: PostItem[] }>('/api/posts'),
       apiFetch<{ faceoffs: FaceOffItem[] }>('/api/faceoffs').catch(() => ({ faceoffs: [] })),
+      apiFetch<{ session: LiveSessionItem | null }>(`/api/live-sessions/active-by-user/${targetUid}`).catch(() => ({
+        session: null,
+      })),
     ])
-      .then(([uRes, pRes, fRes]) => {
+      .then(([uRes, pRes, fRes, lRes]) => {
         setViewed(uRes.user);
         setPosts(pRes.posts || []);
         setFaceoffs((fRes.faceoffs || []).filter((f) => f.authorId === targetUid));
+        setActiveLiveSession(lRes?.session || null);
         setEditName(uRes.user.displayName || '');
         setEditBio(uRes.user.bio || '');
         setEditLocation(uRes.user.broadLocation || '');
@@ -452,6 +459,22 @@ export function ProfilePage() {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="font-display text-2xl font-extrabold">{viewed.displayName}</h1>
               <VibeBadge vibeScore={vibeScore} isVerified={viewed.isVerified} size={16} showLabel />
+              {activeLiveSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      sessionStorage.setItem('tc_open_live_room_id', activeLiveSession.id);
+                    } catch {
+                      // ignore
+                    }
+                    setActiveSection('live');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-500 text-white text-[10px] font-extrabold uppercase tracking-wider hover:bg-red-600 transition"
+                >
+                  <Radio className="w-3 h-3 animate-pulse" /> LIVE · Watch
+                </button>
+              )}
             </div>
             <div className="text-xs text-[var(--tc-muted)]">
               @{viewed.username}

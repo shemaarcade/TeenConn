@@ -1,34 +1,31 @@
 # TeenConnect Storage & Persistence Architecture
 
-This document explains how **teenConn / TeenConnect** persists user accounts, sessions, posts, reels, stories, messages, and uploaded media safely — both in the current runtime environment and when scaling to Google Firebase Cloud production storage.
+TeenConnect (`server/storage.ts`) keeps user accounts, password hashes, roles, posts, reels, stories, messages, group chats, notifications, moderation records, and uploaded media permanently when connected to PostgreSQL.
 
-## 1. Current Active Storage (Safe Local Store + Media Disk)
-Because Google AI Studio Starter-Tier hosted projects do not permit server-side `firebase-admin` IAM writes, TeenConnect persists all data atomically in:
-- **Database**: `data/teenconn-db.json` (written via atomic temp-file + rename in `saveDB()` so crashes cannot corrupt existing accounts).
-- **Uploaded Media**: `uploads/` (verified by file signature checks and served through `/uploads` with clean 404 handling).
-- **Safety Rule**: All migrations in `migrateDB()` are strictly additive and idempotent. Existing user accounts (including `shema_006`) and their content are preserved across upgrades and restarts.
+## 1. Database Priority
+1. **PostgreSQL (`DATABASE_URL` set — Recommended Free Permanent Setup via Neon)**:
+   - `tc_accounts`: User accounts with exact `uid`, unique `username_lower`, partial unique `email_lower`, normalized phone index `phone_norm`, preserved `scrypt` password hashes, roles (`member`, `admin`, `super_admin`), and full JSONB payload.
+   - `tc_sessions`: Server-side sessions (supports `trustedResume` for "Use my saved login" without ever storing passwords in the browser).
+   - `tc_records`: Ordered JSONB rows for all 22 collections (`collection`, `id`, `sort_idx`, `data JSONB`).
+   - `tc_meta`: App settings and recovery lockout metadata.
+   - `tc_media_files`: Permanent binary media storage (`BYTEA`) when S3/R2 is not configured.
+   - Writes run inside PostgreSQL transactions (`BEGIN` / `COMMIT` / `ROLLBACK`) via a single-instance debounced snapshot sync (`schedulePostgresPersist`). **Note:** Keep Render scaled to **1 web service instance** so multiple instances do not overwrite each other's snapshots.
+2. **Local JSON Fallback (`DATABASE_URL` unset — Development Only)**:
+   - Atomic temp-file + rename writes to `data/teenconn-db.json` and local `uploads/`.
+   - **Important**: Render container disks are ephemeral and wiped on redeploy. Always set `DATABASE_URL` in production.
 
-## 2. Content Retention & Privacy Policy
-| Content Type | Visibility & Persistence | Expiry / Delete Behavior |
-|---|---|---|
-| **Accounts & Sessions** | Stored in `accounts[]` and `sessions[]` with salted `scrypt` password hashes and `scrypt` security answer hashes. | Logout revokes session server-side; Lock App keeps session locked until password entry. |
-| **Posts & Reels** | Stored permanently with `authorId`, `likesCount`, `likedBy`, `savedBy`, `comments`, `mediaUrl`. | Owner or Admin can delete. Respects `blockedIds` and `isPrivate` accounts. |
-| **Stories (Daily Drops)** | Public active stories remain visible for `storageConfig.storyExpiryHours` (default **24 hours**). | Auto-transitions to `status: 'archived'` when `storyArchiveEnabled` is ON (default). Archived stories are private and visible **only to the owner** under **Profile → Archive** (or Admin). |
-| **Direct Messages** | Stored inside `conversations[]` with sender metadata, attachments, read receipts, and call logs. | Never read or analyzed by search or personalized feed recommendations. |
-| **Engagement Signals** | Lightweight category/author weights (`likedCategories`, `watchedReelCategories`, `savedCategories`, `sharedCategories`). | Controlled by user privacy toggle (`personalizationEnabled`) and resettable anytime from Settings → Privacy. |
+## 2. Uploaded Media Priority
+1. **S3 / Cloudflare R2** (optional, if all 4 required vars are set: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, plus optional `S3_REGION` and `S3_PUBLIC_URL`).
+2. **PostgreSQL `tc_media_files` (`BYTEA`)** (automatic durable free default when `DATABASE_URL` is configured).
+3. **Local `uploads/` directory** (development fallback only).
 
-## 3. Production Cloud Migration Plan (Firebase Firestore + Cloud Storage)
-When deploying to a full GCP/Firebase project with billing/IAM enabled:
-1. **Firestore Documents (`firestore.rules` & `firebase-blueprint.json`)**:
-   - Store structured metadata only (`users`, `sessions`, `posts`, `reels`, `stories`, `conversations`, `communities`, `auditLogs`, `settings`).
-   - **Never store base64 images/videos directly inside Firestore documents** (1 MiB document limit + high read cost).
-2. **Firebase Cloud Storage (`storage.rules`)**:
-   - Store uploaded images, videos, avatars, and voice notes under scoped paths:
-     - `/avatars/{uid}/{fileName}`
-     - `/posts/{uid}/{postId}/{fileName}`
-     - `/stories/{uid}/{storyId}/{fileName}`
-     - `/messages/{conversationId}/{fileName}`
-   - Save only the resulting download URL/object path inside Firestore documents.
-3. **Backup & Disaster Recovery**:
-   - Run automated daily snapshots of `data/teenconn-db.json` (or Firestore scheduled exports) and `uploads/` (or Cloud Storage versioning).
-   - Never commit `data/`, `uploads/`, or `backups/` to Git or include them in ZIP source exports.
+## 3. Authentication & No-Email Password Recovery
+- Passwords are stored strictly as salted `scrypt` hashes with timing-safe verification.
+- Email verification and Resend password reset are **not required**.
+- Forgot Password submits a rate-limited reset request (`POST /api/auth/request-admin-reset`) recorded in `securityEvents` (**Admin Centre → Security**) and `helpQuestions`. An admin/super admin sets a temporary password via **Admin Centre → Users → Details → Reset Password** (`POST /api/admin/users/:uid/reset-password`), which immediately signs out old sessions.
+- Trusted saved login keeps an HttpOnly server-side session token flagged `trustedResume = true`. Plaintext passwords are **never** stored in cookies, `localStorage`, or `sessionStorage`.
+
+## 4. Backup & Migration Scripts
+- Export: `node scripts/export-db.mjs [output-path]` (or `GET /api/admin/export-backup` as Super Admin) — preserves UIDs, password hashes, roles, and content; excludes `sessions`, `otpChallenges`, and `recoverySessions`.
+- Import to Postgres: `DATABASE_URL="postgresql://..." node scripts/migrate-to-postgres.mjs <backup.json>` — idempotent (`ON CONFLICT DO NOTHING`), also migrates local `uploads/` into `tc_media_files`.
+- Keep `backups/`, `data/`, `uploads/`, and `.env` out of Git.

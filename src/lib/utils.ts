@@ -35,9 +35,99 @@ export function isMobileDevice(): boolean {
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
 }
 
+async function compressImageIfNeeded(file: File | Blob, mimeType: string): Promise<{ blob: Blob; mimeType: string }> {
+  if (!mimeType.startsWith('image/') || mimeType === 'image/gif') {
+    return { blob: file, mimeType };
+  }
+  // Only compress larger images or non-small files (> 350 KB)
+  if (file.size < 350 * 1024 || typeof document === 'undefined') {
+    return { blob: file, mimeType };
+  }
+  return new Promise((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const MAX_DIM = 1600;
+        let { width, height } = img;
+        if (width > MAX_DIM || height > MAX_DIM) {
+          const ratio = Math.min(MAX_DIM / width, MAX_DIM / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          resolve({ blob: file, mimeType });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const outMime = mimeType === 'image/png' ? 'image/webp' : 'image/jpeg';
+        canvas.toBlob(
+          (compressed) => {
+            URL.revokeObjectURL(objectUrl);
+            if (compressed && compressed.size < file.size) {
+              resolve({ blob: compressed, mimeType: outMime });
+            } else {
+              resolve({ blob: file, mimeType });
+            }
+          },
+          outMime,
+          0.82
+        );
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        resolve({ blob: file, mimeType });
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ blob: file, mimeType });
+    };
+    img.src = objectUrl;
+  });
+}
+
+function postUploadWithXhr(
+  payload: string,
+  onProgress?: (pct: number) => void
+): Promise<{ status: number; json: any }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload', true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.withCredentials = true;
+    xhr.timeout = 45000;
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && ev.total > 0) {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+    }
+    xhr.onload = () => {
+      let json: any = {};
+      try {
+        json = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        json = {};
+      }
+      if (onProgress && xhr.status >= 200 && xhr.status < 300) onProgress(100);
+      resolve({ status: xhr.status, json });
+    };
+    xhr.onerror = () => reject(new Error('Network error during upload.'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out.'));
+    xhr.send(payload);
+  });
+}
+
 export async function uploadMediaFile(
   file: File | Blob,
-  fileName?: string
+  fileName?: string,
+  onProgress?: (pct: number) => void
 ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio' | 'document'; fileName?: string }> {
   const rawMime = (file.type || 'application/octet-stream').toLowerCase().split(';')[0].trim();
   const allowed = [
@@ -68,8 +158,11 @@ export async function uploadMediaFile(
       ? 'audio/ogg'
       : '';
   const candidateMime = rawMime === 'application/octet-stream' && inferredAudio ? inferredAudio : rawMime;
-  const effectiveMime = allowed.includes(candidateMime) ? candidateMime : 'text/plain';
-  if (file.size > 9 * 1024 * 1024) {
+  const initialMime = allowed.includes(candidateMime) ? candidateMime : 'text/plain';
+
+  const { blob: readyBlob, mimeType: effectiveMime } = await compressImageIfNeeded(file, initialMime);
+
+  if (readyBlob.size > 9 * 1024 * 1024) {
     throw new Error('Please choose a file smaller than 9 MB.');
   }
 
@@ -77,16 +170,24 @@ export async function uploadMediaFile(
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error('Failed to read selected file.'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(readyBlob);
   });
 
-  const resp = await fetch('/api/upload', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mimeType: effectiveMime, dataBase64 }),
-  });
-  const json = await resp.json();
-  if (!resp.ok || !json.url) throw new Error(json.error || 'Upload failed.');
+  const bodyStr = JSON.stringify({ mimeType: effectiveMime, dataBase64 });
+  let result: { status: number; json: any };
+  try {
+    result = await postUploadWithXhr(bodyStr, onProgress);
+    if (result.status >= 500) {
+      result = await postUploadWithXhr(bodyStr, onProgress);
+    }
+  } catch {
+    // One automatic retry on transient network glitch
+    result = await postUploadWithXhr(bodyStr, onProgress);
+  }
+
+  if (result.status < 200 || result.status >= 300 || !result.json?.url) {
+    throw new Error(result.json?.error || 'Upload failed.');
+  }
   const mediaType = effectiveMime.startsWith('video/')
     ? 'video'
     : effectiveMime.startsWith('audio/')
@@ -95,7 +196,7 @@ export async function uploadMediaFile(
     ? 'image'
     : 'document';
   return {
-    url: json.url as string,
+    url: result.json.url as string,
     mediaType,
     fileName: fileName || (file instanceof File ? file.name : undefined),
   };

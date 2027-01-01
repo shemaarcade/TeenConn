@@ -20,6 +20,8 @@ import {
   hasSmsProvider,
   getActiveEmailProvider,
   getRuntimeEnvStatus,
+  deliverOtpCode,
+  generateOtpCode,
   getClientIp,
   createRateLimiter,
   csrfOriginGuard,
@@ -27,6 +29,17 @@ import {
   verifyFileSignature,
   isSafeHttpOrRelativeUrl,
 } from './server/security.js';
+import {
+  initStorage,
+  schedulePostgresPersist,
+  flushStorage,
+  closeStorage,
+  pingStorage,
+  getStorageStatus,
+  persistMediaFile,
+  getMediaFileFromPostgres,
+  listPostgresMediaCount,
+} from './server/storage.js';
 import {
   SECURITY_QUESTIONS,
   normalizeEmailInput,
@@ -173,6 +186,7 @@ interface SessionRecord {
   inactivityLimitMs: number;
   requirePasswordNextTime: boolean;
   locked: boolean;
+  trustedResume?: boolean;
   expiresAt: number;
   lastActiveAt: number;
   createdAt: string;
@@ -239,9 +253,11 @@ interface DBState {
   recoverySessions?: Array<{
     id: string;
     uid?: string;
+    email?: string;
     identifierKey: string;
     isDecoy?: boolean;
-    securityQuestion: string;
+    securityQuestion?: string;
+    resetCodeHash?: string;
     attempts: number;
     maxAttempts: number;
     verified: boolean;
@@ -359,6 +375,11 @@ function loadDB(): DBState {
 let db: DBState = loadDB();
 
 function saveDB() {
+  const storageStatus = getStorageStatus();
+  if (storageStatus.db === 'postgres') {
+    schedulePostgresPersist(db);
+    return;
+  }
   const tmp = `${DB_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf-8');
   fs.renameSync(tmp, DB_FILE);
@@ -459,12 +480,19 @@ function hashPassword(password: string): string {
 }
 
 function verifyPassword(password: string, stored: string): boolean {
-  const [salt, keyHex] = stored.split(':');
-  if (!salt || !keyHex) return false;
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  const derivedBuf = crypto.scryptSync(password, salt, 64);
-  if (keyBuf.length !== derivedBuf.length) return false;
-  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  if (!password || !stored || typeof stored !== 'string') return false;
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !keyHex || !/^[0-9a-f]+$/i.test(keyHex)) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    const derivedBuf = crypto.scryptSync(password, salt, keyBuf.length || 64);
+    if (keyBuf.length !== derivedBuf.length) return false;
+    return crypto.timingSafeEqual(keyBuf, derivedBuf);
+  } catch {
+    return false;
+  }
 }
 
 const SERVER_BUILD_ID = crypto.createHash('sha256').update(`${DEFAULT_SETTINGS.appVersion}-${Date.now()}`).digest('hex').slice(0, 12);
@@ -1052,15 +1080,51 @@ app.use((req: Request, res: Response, next) => {
 app.use(express.json({ limit: '14mb' }));
 app.use('/api', generalLimiter, csrfOriginGuard);
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({
-    ok: true,
+app.get('/api/health', async (_req: Request, res: Response) => {
+  const dbHealthy = await pingStorage();
+  const storage = getStorageStatus();
+  res.status(dbHealthy ? 200 : 503).json({
+    ok: dbHealthy,
+    db: storage.db,
+    dbHealthy,
+    dbConfigured: storage.dbConfigured,
+    media: storage.media,
+    s3Configured: storage.s3Configured,
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     emailConfigured: hasEmailProvider(),
     emailProvider: getActiveEmailProvider(),
     smsConfigured: hasSmsProvider(),
+    turnConfigured: Boolean(process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL),
     service: 'teenConn',
     version: db.settings?.appVersion || DEFAULT_SETTINGS.appVersion,
+  });
+});
+
+app.get('/api/rtc-config', requireAuth, (_req: Request, res: Response) => {
+  const iceServers: Array<Record<string, any>> = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ];
+  const turnUrl = (process.env.TURN_URL || '').trim();
+  const turnUsername = (process.env.TURN_USERNAME || '').trim();
+  const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
+  if (turnUrl) {
+    const urls = turnUrl
+      .split(',')
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (urls.length > 0) {
+      iceServers.push({
+        urls: urls.length === 1 ? urls[0] : urls,
+        ...(turnUsername ? { username: turnUsername } : {}),
+        ...(turnCredential ? { credential: turnCredential } : {}),
+      });
+    }
+  }
+  res.json({
+    iceServers,
+    turnConfigured: Boolean(turnUrl),
   });
 });
 
@@ -1097,8 +1161,8 @@ const signupSchema = z
     birthDate: z.string().min(8).max(20),
     password: z.string().min(6).max(128),
     confirmPassword: z.string().min(6).max(128),
-    securityQuestion: z.string().trim().min(5).max(200),
-    securityAnswer: z.string().trim().min(2).max(120),
+    securityQuestion: z.string().trim().max(200).optional(),
+    securityAnswer: z.string().trim().max(120).optional(),
     gender: z.string().max(30).optional(),
     bio: z.string().max(300).optional(),
     broadLocation: z.string().max(60).optional(),
@@ -1171,19 +1235,23 @@ function getDeterministicDecoyQuestion(identifierKey: string): string {
 }
 
 function findAccountByIdentifier(identifier: string): StoredAccount | undefined {
-  const lower = String(identifier || '').trim().toLowerCase();
-  const normEmail = normalizeEmailInput(lower);
-  const cleanPhone = normalizePhoneInput(lower);
+  const raw = String(identifier || '').trim();
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase();
+  const handleLower = lower.replace(/^@+/, '').trim();
+  const normEmail = normalizeEmailInput(raw);
+  const cleanPhone = normalizePhoneInput(raw);
   const digitsOnly = cleanPhone.replace(/\+/g, '');
-  return db.accounts.find(
-    (a) =>
-      a.username.toLowerCase() === lower ||
-      (a.email && normalizeEmailInput(a.email) === normEmail) ||
-      (digitsOnly.length >= 7 &&
-        a.phone &&
-        (normalizePhoneInput(a.phone) === cleanPhone ||
-          normalizePhoneInput(a.phone).replace(/\+/g, '') === digitsOnly))
-  );
+  return db.accounts.find((a) => {
+    const accUser = String(a.username || '').trim().toLowerCase().replace(/^@+/, '');
+    if (accUser && (accUser === lower || accUser === handleLower)) return true;
+    if (normEmail && a.email && normalizeEmailInput(a.email) === normEmail) return true;
+    if (digitsOnly.length >= 7 && a.phone) {
+      const accPhone = normalizePhoneInput(a.phone);
+      if (accPhone === cleanPhone || accPhone.replace(/\+/g, '') === digitsOnly) return true;
+    }
+    return false;
+  });
 }
 
 function findDuplicateRegistrationField(opts: {
@@ -1307,13 +1375,13 @@ app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
     return;
   }
 
-  if (!SECURITY_QUESTION_SET.has(parsed.data.securityQuestion)) {
+  const rawSecQ = (parsed.data.securityQuestion || '').trim();
+  const normalizedAnswer = rawSecQ ? normalizeSecurityAnswerInput(parsed.data.securityAnswer || '') : '';
+  if (rawSecQ && !SECURITY_QUESTION_SET.has(rawSecQ)) {
     res.status(400).json({ error: 'Please choose one of the provided security questions.', field: 'securityQuestion' });
     return;
   }
-
-  const normalizedAnswer = normalizeSecurityAnswerInput(parsed.data.securityAnswer);
-  if (normalizedAnswer.length < 2) {
+  if (rawSecQ && normalizedAnswer.length < 2) {
     res.status(400).json({ error: 'Please enter a security answer of at least 2 characters.', field: 'securityAnswer' });
     return;
   }
@@ -1387,9 +1455,13 @@ app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
     interests: [],
     contactsSynced: false,
     passwordHash: hashPassword(parsed.data.password),
-    securityQuestion: parsed.data.securityQuestion,
-    securityAnswerHash: hashSecretValue(normalizedAnswer),
-    securityQuestionUpdatedAt: now,
+    ...(rawSecQ && normalizedAnswer.length >= 2
+      ? {
+          securityQuestion: rawSecQ,
+          securityAnswerHash: hashSecretValue(normalizedAnswer),
+          securityQuestionUpdatedAt: now,
+        }
+      : {}),
     followersCount: 0,
     followingCount: 0,
     postsCount: 0,
@@ -1429,51 +1501,80 @@ app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
 });
 
 app.post('/api/auth/login', authLimiter, (req: Request, res: Response) => {
-  const identifier = String(req.body?.identifier || '').trim();
-  const password = String(req.body?.password || '');
-  const rememberMe = req.body?.rememberMe !== false;
-  const requirePasswordNextTime = Boolean(req.body?.requirePasswordNextTime);
-  if (!identifier || !password) {
-    res.status(400).json({ error: 'Enter your username, email, or phone and password.' });
-    return;
-  }
+  try {
+    const identifier = String(req.body?.identifier || '').trim();
+    const password = String(req.body?.password || '');
+    const rememberMe = req.body?.rememberMe !== false;
+    const requirePasswordNextTime = Boolean(req.body?.requirePasswordNextTime);
+    if (!identifier || !password) {
+      res.status(400).json({ error: 'Enter your username, email, or phone and password.' });
+      return;
+    }
 
-  const account = findAccountByIdentifier(identifier);
-  if (!account || !verifyPassword(password, account.passwordHash)) {
-    pushSecurityEvent(req, 'login_failed', {
-      maskedContact: identifier.includes('@') ? maskContact('email', identifier) : identifier.slice(0, 20),
-      summary: 'Failed login attempt (invalid credentials)',
+    const storageStatus = getStorageStatus();
+    if (storageStatus.db === 'postgres' && !storageStatus.dbHealthy) {
+      res.status(503).json({
+        error: 'Database is temporarily unavailable. Please try again in a moment.',
+        code: 'DB_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const account = findAccountByIdentifier(identifier);
+    if (!account) {
+      pushSecurityEvent(req, 'login_failed', {
+        maskedContact: identifier.includes('@') ? maskContact('email', identifier) : identifier.slice(0, 20),
+        summary: 'Failed login attempt (account not found)',
+      });
+      saveDB();
+      res.status(401).json({ error: 'Invalid credentials. Please check and try again.' });
+      return;
+    }
+    if (!verifyPassword(password, account.passwordHash)) {
+      pushSecurityEvent(req, 'login_failed', {
+        actorUid: account.uid,
+        username: account.username,
+        maskedContact: identifier.includes('@') ? maskContact('email', identifier) : identifier.slice(0, 20),
+        summary: `Failed login attempt (incorrect password for @${account.username})`,
+      });
+      saveDB();
+      res.status(401).json({ error: 'Invalid credentials. Please check and try again.' });
+      return;
+    }
+    if (account.status === 'suspended') {
+      res.status(403).json({ error: 'This account is suspended. Contact teenConn support.' });
+      return;
+    }
+
+    if (account.deactivated) account.deactivated = false;
+    account.lastActiveAt = new Date().toISOString();
+    account.updatedAt = account.lastActiveAt;
+    const { session, token, cookieMaxAgeSec } = createUserSession(account, req, {
+      rememberMe,
+      requirePasswordNextTime,
+    });
+    session.trustedResume = false;
+    pushSecurityEvent(req, 'login_success', {
+      actorUid: account.uid,
+      username: account.username,
+      summary: `Successful login for @${account.username} (${session.deviceLabel})`,
     });
     saveDB();
-    res.status(401).json({ error: 'Invalid credentials. Please check and try again.' });
-    return;
-  }
-  if (account.status === 'suspended') {
-    res.status(403).json({ error: 'This account is suspended. Contact teenConn support.' });
-    return;
-  }
 
-  if (account.deactivated) account.deactivated = false;
-  account.lastActiveAt = new Date().toISOString();
-  account.updatedAt = account.lastActiveAt;
-  const { session, token, cookieMaxAgeSec } = createUserSession(account, req, {
-    rememberMe,
-    requirePasswordNextTime,
-  });
-  pushSecurityEvent(req, 'login_success', {
-    actorUid: account.uid,
-    username: account.username,
-    summary: `Successful login for @${account.username} (${session.deviceLabel})`,
-  });
-  saveDB();
-
-  setSessionCookie(res, token, req, cookieMaxAgeSec);
-  logEvent('info', 'login_success', { uid: account.uid, username: account.username });
-  res.json({
-    token,
-    user: sanitizeAccount(account, true),
-    session: sanitizeSession(session, session.id),
-  });
+    setSessionCookie(res, token, req, cookieMaxAgeSec);
+    logEvent('info', 'login_success', { uid: account.uid, username: account.username });
+    res.json({
+      token,
+      user: sanitizeAccount(account, true),
+      session: sanitizeSession(session, session.id),
+    });
+  } catch (err) {
+    logEvent('error', 'login_unexpected_error', { reason: (err as Error)?.message });
+    res.status(500).json({
+      error: 'A server error occurred while signing in. Please try again shortly.',
+      code: 'SERVER_ERROR',
+    });
+  }
 });
 
 // Retired email/SMS OTP endpoints — kept explicitly as 410 Gone so stale clients get a clear response
@@ -1490,91 +1591,142 @@ app.post('/api/auth/resend-otp', (_req: Request, res: Response) => {
 });
 
 app.post('/api/auth/logout', (req: Request, res: Response) => {
+  const keepTrustedDevice = Boolean(req.body?.keepTrustedDevice);
   const ctx = getSessionContext(req);
+  if (keepTrustedDevice && ctx?.session) {
+    ctx.session.trustedResume = true;
+    ctx.session.requirePasswordNextTime = false;
+    ctx.session.locked = false;
+    ctx.session.lastActiveAt = Date.now();
+    const cfg = getSessionConfig();
+    const ttlMs = Math.max(cfg.rememberMeDays, 7) * 24 * 3600 * 1000;
+    ctx.session.expiresAt = Date.now() + ttlMs;
+    const token = signToken(ctx.user.uid, ctx.user.tokenVersion || 0, ctx.session.id, ttlMs);
+    saveDB();
+    setSessionCookie(res, token, req, Math.floor(ttlMs / 1000));
+    res.json({ ok: true, mode: 'remembered', username: ctx.user.username });
+    return;
+  }
   if (ctx?.session) {
     ctx.session.revokedAt = new Date().toISOString();
+    ctx.session.trustedResume = false;
     saveDB();
   }
   clearSessionCookie(res, req);
-  res.json({ ok: true });
+  res.json({ ok: true, mode: 'revoked' });
 });
 
-// Step 1 of Security-Question Password Recovery: Lookup account & return security question
-app.post('/api/auth/forgot-password', recoveryLimiter, (req: Request, res: Response) => {
+app.post('/api/auth/resume-saved', authLimiter, (req: Request, res: Response) => {
+  const ctx = getSessionContext(req);
+  if (!ctx || !ctx.session || ctx.session.revokedAt || ctx.session.requirePasswordNextTime || ctx.session.locked) {
+    clearSessionCookie(res, req);
+    res.status(401).json({ error: 'Your saved login session has expired. Please sign in with your password.' });
+    return;
+  }
+  ctx.session.trustedResume = false;
+  ctx.session.lastActiveAt = Date.now();
+  const cfg = getSessionConfig();
+  const ttlMs = ctx.session.rememberMe
+    ? cfg.rememberMeDays * 24 * 3600 * 1000
+    : ctx.session.inactivityLimitMs;
+  ctx.session.expiresAt = Date.now() + ttlMs;
+  const token = signToken(ctx.user.uid, ctx.user.tokenVersion || 0, ctx.session.id, ttlMs);
+  saveDB();
+  setSessionCookie(res, token, req, Math.floor(ttlMs / 1000));
+  res.json({
+    ok: true,
+    token,
+    user: sanitizeAccount(ctx.user, true),
+    session: sanitizeSession(ctx.session, ctx.session.id),
+  });
+});
+
+// Step 1 of Verified-Email Password Recovery (Resend / SMTP — NEVER asks unregistered security questions)
+app.post('/api/auth/forgot-password', recoveryLimiter, async (req: Request, res: Response) => {
   pruneRecoveryState();
-  const identifier = String(req.body?.identifier || '').trim();
-  if (!identifier) {
-    res.status(400).json({ error: 'Enter your username, email address, or phone number.' });
+  const rawEmail = String(req.body?.email || req.body?.identifier || '').trim();
+  const normEmail = normalizeEmailInput(rawEmail);
+  if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
+    res.status(400).json({ error: 'Enter the verified email address associated with your account.' });
     return;
   }
 
-  const identifierKey = hashIdentifierForKey(identifier);
-  const ipKey = `ip:${hashIpForLog(req)}`;
-  const lockoutWait = getActiveLockoutRemainingSec([identifierKey, ipKey]);
-  if (lockoutWait > 0) {
-    res.status(429).json({
-      error: `Too many failed recovery attempts. Please wait ${Math.ceil(lockoutWait / 60)} minute${Math.ceil(lockoutWait / 60) === 1 ? '' : 's'} before trying again.`,
+  if (!hasEmailProvider()) {
+    res.status(503).json({
+      error:
+        'Password reset email service is not configured on this server yet. Please set RESEND_API_KEY (and verified EMAIL_FROM) in server environment variables.',
+      code: 'EMAIL_NOT_CONFIGURED',
     });
     return;
   }
 
-  const account = findAccountByIdentifier(identifier);
+  const identifierKey = hashIdentifierForKey(normEmail);
+  const ipKey = `ip:${hashIpForLog(req)}`;
+  const lockoutWait = getActiveLockoutRemainingSec([identifierKey, ipKey]);
+  if (lockoutWait > 0) {
+    res.status(429).json({
+      error: `Too many password recovery attempts. Please wait ${Math.ceil(lockoutWait / 60)} minute${Math.ceil(lockoutWait / 60) === 1 ? '' : 's'} before trying again.`,
+    });
+    return;
+  }
+
+  const account = db.accounts.find(
+    (a) => a.email && normalizeEmailInput(a.email) === normEmail && a.status !== 'suspended'
+  );
+
   pushSecurityEvent(req, 'password_recovery_attempt', {
     actorUid: account?.uid,
     username: account?.username,
-    maskedContact: identifier.includes('@')
-      ? maskContact('email', identifier)
-      : account?.phone
-      ? maskContact('phone', account.phone)
-      : undefined,
+    maskedContact: maskContact('email', normEmail),
     summary: account
-      ? `Password recovery initiated for @${account.username}`
-      : 'Password recovery initiated for unmatched identifier',
+      ? `Email password reset code requested for @${account.username}`
+      : 'Email password reset requested for unmatched email',
   });
 
-  const now = Date.now();
-  const hasRealQuestion = Boolean(
-    account &&
-      account.status !== 'suspended' &&
-      account.securityQuestion &&
-      account.securityAnswerHash
-  );
-
-  // Check account-level lockout too
-  if (hasRealQuestion && account) {
-    const accountWait = getActiveLockoutRemainingSec([`uid:${account.uid}`]);
-    if (accountWait > 0) {
-      saveDB();
-      res.status(429).json({
-        error: `This account recovery is temporarily locked. Please wait ${Math.ceil(accountWait / 60)} minute${Math.ceil(accountWait / 60) === 1 ? '' : 's'}.`,
-      });
-      return;
-    }
-  }
-
-  // Invalidate prior unconsumed recovery sessions for the same identifierKey
+  // Invalidate previous unconsumed reset sessions for this email
   for (const s of db.recoverySessions || []) {
     if (s.identifierKey === identifierKey && !s.consumed) s.consumed = true;
   }
 
-  const recoveryQuestion = hasRealQuestion && account?.securityQuestion
-    ? account.securityQuestion
-    : getDeterministicDecoyQuestion(identifierKey);
-
+  const now = Date.now();
   const session = {
     id: `rec_${crypto.randomUUID()}`,
-    uid: hasRealQuestion && account ? account.uid : undefined,
+    uid: account ? account.uid : undefined,
+    email: account ? normEmail : undefined,
     identifierKey,
-    isDecoy: !hasRealQuestion,
-    securityQuestion: recoveryQuestion,
+    isDecoy: !account,
+    resetCodeHash: undefined as string | undefined,
     attempts: 0,
     maxAttempts: RECOVERY_MAX_FAILED_ATTEMPTS,
     verified: false,
     resetTokenHash: undefined as string | undefined,
-    expiresAt: now + RECOVERY_TTL_MS,
+    expiresAt: now + 15 * 60_000,
     consumed: false,
     createdAt: new Date(now).toISOString(),
   };
+
+  if (account) {
+    const code = generateOtpCode();
+    session.resetCodeHash = hashSecretValue(code);
+    const delivery = await deliverOtpCode({
+      channel: 'email',
+      destination: normEmail,
+      code,
+      purpose: 'reset',
+      appName: db.settings?.appName || 'teenConn',
+    });
+    if (!delivery.delivered) {
+      saveDB();
+      res.status(delivery.statusCode || 502).json({
+        error: delivery.error || 'Could not deliver the password reset email right now.',
+        code: delivery.provider === 'none' ? 'EMAIL_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
+      });
+      return;
+    }
+  } else {
+    // Perform dummy scrypt work to reduce timing difference for non-existent emails
+    hashSecretValue('000000');
+  }
 
   db.recoverySessions = db.recoverySessions || [];
   db.recoverySessions.push(session);
@@ -1583,30 +1735,30 @@ app.post('/api/auth/forgot-password', recoveryLimiter, (req: Request, res: Respo
   res.json({
     ok: true,
     recoveryRequired: true,
+    method: 'email',
     recoveryId: session.id,
-    securityQuestion: recoveryQuestion,
-    expiresInSec: Math.floor(RECOVERY_TTL_MS / 1000),
+    maskedEmail: maskContact('email', normEmail),
+    expiresInSec: 15 * 60,
+    message: 'If an account matches that email address, we sent a 6-digit password reset code. Check your inbox and spam folder.',
   });
 });
 
-// Step 2 of Security-Question Password Recovery: Verify answer securely
-app.post('/api/auth/verify-security-answer', recoveryLimiter, (req: Request, res: Response) => {
+// Step 2 of Verified-Email Password Recovery: Verify 6-digit email code
+app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Response) => {
   pruneRecoveryState();
   const recoveryId = String(req.body?.recoveryId || '').trim();
-  const rawAnswer = String(req.body?.answer || '');
-  const answer = normalizeSecurityAnswerInput(rawAnswer);
+  const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
 
-  if (!recoveryId || answer.length < 1) {
-    res.status(400).json({ error: 'Please enter your security answer.' });
+  if (!recoveryId || !/^\d{6}$/.test(code)) {
+    res.status(400).json({ error: 'Enter the 6-digit code sent to your email.' });
     return;
   }
 
   const session = (db.recoverySessions || []).find((s) => s.id === recoveryId);
   if (!session || session.consumed) {
-    res.status(400).json({ error: 'This recovery session has expired or was already used. Please start again.' });
+    res.status(400).json({ error: 'This reset session has expired or was already used. Request a new code.' });
     return;
   }
-
   const ipKey = `ip:${hashIpForLog(req)}`;
   const lockKeys = [ipKey, session.identifierKey];
   if (session.uid) lockKeys.push(`uid:${session.uid}`);
@@ -1620,26 +1772,25 @@ app.post('/api/auth/verify-security-answer', recoveryLimiter, (req: Request, res
     });
     return;
   }
-
   if (session.expiresAt < Date.now()) {
     session.consumed = true;
     saveDB();
-    res.status(400).json({ error: 'This recovery session has expired. Please start again.' });
+    res.status(400).json({ error: 'This reset code has expired. Please request a new one.' });
     return;
   }
   if (session.attempts >= session.maxAttempts) {
     session.consumed = true;
     saveDB();
-    res.status(429).json({ error: 'Too many incorrect answers. Please wait 15 minutes and try again.' });
+    res.status(429).json({ error: 'Too many incorrect codes. Please request a new reset code.' });
     return;
   }
 
   const account = session.uid ? db.accounts.find((a) => a.uid === session.uid) : undefined;
-  const targetHash =
-    !session.isDecoy && account?.securityAnswerHash ? account.securityAnswerHash : DECOY_ANSWER_HASH;
-
-  // Always run scrypt verification to equalize timing across real & decoy accounts
-  const matched = verifySecretValue(answer, targetHash) && !session.isDecoy && Boolean(account && account.status !== 'suspended');
+  const targetHash = !session.isDecoy && session.resetCodeHash ? session.resetCodeHash : DECOY_ANSWER_HASH;
+  const matched =
+    verifySecretValue(code, targetHash) &&
+    !session.isDecoy &&
+    Boolean(account && account.status !== 'suspended');
 
   if (!matched) {
     session.attempts += 1;
@@ -1649,35 +1800,42 @@ app.post('/api/auth/verify-security-answer', recoveryLimiter, (req: Request, res
       actorUid: account?.uid,
       username: account?.username,
       summary: locked
-        ? `Recovery locked after repeated failed attempts${account ? ` (@${account.username})` : ''}`
-        : `Failed security answer attempt${account ? ` (@${account.username})` : ''}`,
+        ? `Reset locked after repeated wrong codes${account ? ` (@${account.username})` : ''}`
+        : `Invalid email reset code entered${account ? ` (@${account.username})` : ''}`,
     });
     saveDB();
-    const remaining = Math.max(0, session.maxAttempts - session.attempts);
     res.status(locked ? 429 : 401).json({
       error: locked
-        ? 'Too many incorrect answers. Password recovery is temporarily locked for 15 minutes.'
-        : 'The security answer is incorrect. Please try again.',
-      remainingAttempts: remaining,
+        ? 'Too many incorrect codes. Password recovery is temporarily locked for 15 minutes.'
+        : 'That reset code is invalid. Please double-check your email and try again.',
+      remainingAttempts: Math.max(0, session.maxAttempts - session.attempts),
     });
     return;
   }
 
   const resetToken = crypto.randomBytes(32).toString('hex');
   session.verified = true;
+  session.resetCodeHash = undefined; // single-use code invalidated immediately
   session.resetTokenHash = hashSecretValue(resetToken);
-  session.expiresAt = Date.now() + RECOVERY_TTL_MS;
+  session.expiresAt = Date.now() + 10 * 60_000;
   saveDB();
 
   res.json({
     ok: true,
     recoveryId: session.id,
     resetToken,
-    message: 'Security answer verified. Enter your new password twice to finish resetting.',
+    message: 'Email code verified! Enter your new password twice to finish resetting.',
   });
 });
 
-// Step 3 of Security-Question Password Recovery: Set new password & revoke old sessions
+// Retired security-question verification endpoint
+app.post('/api/auth/verify-security-answer', (_req: Request, res: Response) => {
+  res.status(410).json({
+    error: 'Security question recovery has been replaced with verified email reset codes. Request a new code by email.',
+  });
+});
+
+// Step 3 of Verified-Email Password Recovery: Set new password & revoke old sessions
 app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Response) => {
   pruneRecoveryState();
   const recoveryId = String(req.body?.recoveryId || '').trim();
@@ -1724,7 +1882,7 @@ app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Respon
     return;
   }
 
-  // Consume this session and all other open recovery sessions / legacy OTP challenges for this user
+  // Consume this session and all other open recovery sessions for this user
   for (const s of db.recoverySessions || []) {
     if (s.uid === account.uid) s.consumed = true;
   }
@@ -1732,19 +1890,18 @@ app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Respon
     if (c.uid === account.uid) c.consumed = true;
   }
 
-  // Update password & invalidate all previous sessions/cookies
+  // Update password & mark email verified since reset code proved inbox ownership
   account.passwordHash = hashPassword(newPassword);
+  account.emailVerified = true;
   account.tokenVersion = (account.tokenVersion || 0) + 1;
   account.updatedAt = new Date().toISOString();
   revokeAllUserSessions(account.uid);
-
-  // Clear temporary recovery lockouts for this account
   clearRecoveryLockouts([`uid:${account.uid}`, session.identifierKey]);
 
   pushSecurityEvent(req, 'password_reset_completed', {
     actorUid: account.uid,
     username: account.username,
-    summary: `Password reset completed via security question for @${account.username}`,
+    summary: `Password reset completed via verified email for @${account.username}`,
   });
   saveDB();
 
@@ -1837,6 +1994,20 @@ app.get('/api/auth/me', (req: Request, res: Response) => {
   const token = signToken(user.uid, user.tokenVersion || 0, session?.id, ttlMs);
   if (session && !session.requirePasswordNextTime && !isLocked) {
     setSessionCookie(res, token, req, Math.floor(ttlMs / 1000));
+  }
+  if (session?.trustedResume && !isLocked) {
+    res.json({
+      user: null,
+      locked: false,
+      savedLogin: {
+        uid: user.uid,
+        displayName: user.displayName,
+        username: user.username,
+        photoUrl: user.photoUrl || '',
+      },
+      session: sanitizeSession(session, session.id),
+    });
+    return;
   }
   if (isLocked) {
     res.json({
@@ -2274,7 +2445,7 @@ const uploadSchema = z.object({
   dataBase64: z.string().min(10).max(13_000_000),
 });
 
-app.post('/api/upload', requireAuth, uploadLimiter, (req: Request, res: Response) => {
+app.post('/api/upload', requireAuth, uploadLimiter, async (req: Request, res: Response) => {
   const parsed = uploadSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid upload payload.' });
@@ -2298,13 +2469,13 @@ app.post('/api/upload', requireAuth, uploadLimiter, (req: Request, res: Response
       return;
     }
     const fileName = `${crypto.randomUUID()}${ext}`;
-    const targetPath = path.resolve(UPLOADS_DIR, fileName);
-    if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
-      res.status(400).json({ error: 'Invalid upload path.' });
-      return;
-    }
-    fs.writeFileSync(targetPath, buffer);
-    res.json({ url: `/uploads/${fileName}`, mimeType: baseMime, size: buffer.length });
+    const stored = await persistMediaFile(fileName, baseMime, buffer, UPLOADS_DIR);
+    res.json({
+      url: stored.url,
+      mimeType: baseMime,
+      size: buffer.length,
+      storage: stored.backend,
+    });
   } catch (err) {
     logEvent('error', 'upload_failed', { reason: (err as Error)?.message });
     res.status(500).json({ error: 'Failed to save media.' });
@@ -2319,6 +2490,7 @@ app.use(
     fallthrough: true,
     setHeaders: (res, filePath) => {
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=604800');
       if (filePath.toLowerCase().endsWith('.pdf')) {
         res.setHeader('Content-Disposition', 'attachment');
         res.setHeader('Content-Security-Policy', 'sandbox');
@@ -2326,6 +2498,26 @@ app.use(
     },
   })
 );
+app.get('/uploads/:fileName', async (req: Request, res: Response) => {
+  try {
+    const found = await getMediaFileFromPostgres(String(req.params.fileName || ''));
+    if (found) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', found.mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      if (found.mimeType === 'application/pdf') {
+        res.setHeader('Content-Disposition', 'attachment');
+        res.setHeader('Content-Security-Policy', 'sandbox');
+      }
+      res.send(found.data);
+      return;
+    }
+  } catch (err) {
+    logEvent('error', 'media_pg_fetch_failed', { reason: (err as Error)?.message });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(404).json({ error: 'Uploaded file not found.' });
+});
 app.use('/uploads', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   res.status(404).json({ error: 'Uploaded file not found.' });
@@ -3756,36 +3948,249 @@ app.delete('/api/faceoffs/:id', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+function enrichLiveSession(s: any) {
+  const hostAcc = db.accounts.find((a) => a.uid === s.hostId);
+  const participantIds = Array.from(new Set([s.hostId, ...(Array.isArray(s.participantIds) ? s.participantIds : [])]));
+  const invitedUserIds = Array.isArray(s.invitedUserIds) ? s.invitedUserIds : [];
+  const pendingRequestUserIds = Array.isArray(s.pendingRequestUserIds) ? s.pendingRequestUserIds : [];
+  const participantProfiles = db.accounts
+    .filter((a) => participantIds.includes(a.uid))
+    .map((a) => ({
+      uid: a.uid,
+      displayName: a.displayName,
+      username: a.username,
+      photoUrl: a.photoUrl || '',
+      role: a.uid === s.hostId ? 'host' : 'participant',
+    }));
+  const pendingRequestProfiles = db.accounts
+    .filter((a) => pendingRequestUserIds.includes(a.uid))
+    .map((a) => ({
+      uid: a.uid,
+      displayName: a.displayName,
+      username: a.username,
+      photoUrl: a.photoUrl || '',
+    }));
+  return {
+    ...s,
+    hostPhotoUrl: hostAcc?.photoUrl || s.hostPhotoUrl || '',
+    participantIds,
+    participantProfiles,
+    invitedUserIds,
+    pendingRequestUserIds,
+    pendingRequestProfiles,
+    participantsCount: participantIds.length,
+    viewersCount: Number(s.viewersCount) || 0,
+  };
+}
+
 app.get('/api/live-sessions', requireAuth, (_req, res) => {
-  res.json({ sessions: db.liveSessions.filter((s) => s.status !== 'ended') });
+  res.json({ sessions: db.liveSessions.filter((s) => s.status !== 'ended').map(enrichLiveSession) });
 });
+
+app.get('/api/live-sessions/active-by-user/:uid', requireAuth, (req, res) => {
+  const uid = String(req.params.uid || '');
+  const found = db.liveSessions.find((s) => s.status === 'live' && s.hostId === uid);
+  res.json({ session: found ? enrichLiveSession(found) : null });
+});
+
 app.post('/api/live-sessions', requireAuth, (req, res) => {
   const me = (req as any).user as StoredAccount;
+  const now = new Date().toISOString();
   const session = {
     id: `lv_${crypto.randomUUID()}`,
     hostId: me.uid,
     hostName: me.displayName,
     hostUsername: me.username,
+    hostPhotoUrl: me.photoUrl || '',
     title: String(req.body?.title || 'Live Room').slice(0, 120),
     description: String(req.body?.description || '').slice(0, 400),
-    sessionType: req.body?.sessionType || 'listening',
+    sessionType: req.body?.sessionType || 'video',
     status: 'live',
+    participantIds: [me.uid],
+    invitedUserIds: [] as string[],
+    pendingRequestUserIds: [] as string[],
     participantsCount: 1,
-    createdAt: new Date().toISOString(),
+    viewersCount: 0,
+    createdAt: now,
   };
   db.liveSessions.unshift(session);
   addVibe(me.uid, 'live', db.settings?.vibeRules?.live ?? 5);
+
+  // Notify followers & mutual friends that this creator went live
+  const followers = Array.from(
+    new Set(
+      db.follows
+        .filter((f) => f.targetId === me.uid && f.followerId !== me.uid)
+        .map((f) => f.followerId)
+    )
+  ).slice(0, 100);
+  for (const recipientId of followers) {
+    db.notifications.unshift({
+      id: `nt_${crypto.randomUUID()}`,
+      recipientId,
+      actorId: me.uid,
+      actorName: me.displayName,
+      type: 'live_started',
+      message: `${me.displayName} is live now: "${session.title}"`,
+      targetId: session.id,
+      targetType: 'live',
+      isRead: false,
+      createdAt: now,
+    });
+    sendToUser(recipientId, { type: 'live:started', session: enrichLiveSession(session) });
+  }
   saveDB();
-  res.status(201).json({ session });
+  res.status(201).json({ session: enrichLiveSession(session) });
 });
+
 app.patch('/api/live-sessions/:id', requireAuth, (req, res) => {
   const me = (req as any).user as StoredAccount;
   const s = db.liveSessions.find((x) => x.id === req.params.id);
   if (!s) return void res.status(404).json({ error: 'Not found.' });
   if (s.hostId !== me.uid && !isAdminUser(me)) return void res.status(403).json({ error: 'Not allowed.' });
   if (['live', 'scheduled', 'ended'].includes(req.body?.status)) s.status = req.body.status;
+  if (typeof req.body?.title === 'string' && req.body.title.trim()) s.title = req.body.title.trim().slice(0, 120);
   saveDB();
-  res.json({ session: s });
+  const enriched = enrichLiveSession(s);
+  if (s.status === 'ended') {
+    for (const [sock, meta] of clients.entries()) {
+      if (meta.room === s.id && sock.readyState === WebSocket.OPEN) {
+        sock.send(JSON.stringify({ type: 'live:ended', room: s.id }));
+      }
+    }
+  }
+  res.json({ session: enriched });
+});
+
+app.post('/api/live-sessions/:id/invite', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const s = db.liveSessions.find((x) => x.id === req.params.id);
+  if (!s || s.status === 'ended') return void res.status(404).json({ error: 'Live session not found.' });
+  if (s.hostId !== me.uid && !isAdminUser(me)) {
+    return void res.status(403).json({ error: 'Only the host can invite participants on stage.' });
+  }
+  const targetUserId = String(req.body?.userId || '').trim();
+  const target = db.accounts.find((a) => a.uid === targetUserId && a.status !== 'suspended');
+  if (!target || target.uid === s.hostId) return void res.status(404).json({ error: 'User not found.' });
+  if ((target.blockedIds || []).includes(me.uid) || (me.blockedIds || []).includes(target.uid)) {
+    return void res.status(403).json({ error: 'Cannot invite this user.' });
+  }
+  s.invitedUserIds = Array.from(new Set([...(s.invitedUserIds || []), target.uid]));
+  s.pendingRequestUserIds = (s.pendingRequestUserIds || []).filter((id: string) => id !== target.uid);
+  const now = new Date().toISOString();
+  db.notifications.unshift({
+    id: `nt_${crypto.randomUUID()}`,
+    recipientId: target.uid,
+    actorId: me.uid,
+    actorName: me.displayName,
+    type: 'live_invite',
+    message: `${me.displayName} invited you to join their live: "${s.title}"`,
+    targetId: s.id,
+    targetType: 'live',
+    isRead: false,
+    createdAt: now,
+  });
+  saveDB();
+  const enriched = enrichLiveSession(s);
+  sendToUser(target.uid, { type: 'live:invite', session: enriched, fromName: me.displayName });
+  res.json({ session: enriched });
+});
+
+app.post('/api/live-sessions/:id/request-join', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const s = db.liveSessions.find((x) => x.id === req.params.id);
+  if (!s || s.status !== 'live') return void res.status(404).json({ error: 'Live session not active.' });
+  if (s.hostId === me.uid || (s.participantIds || []).includes(me.uid)) {
+    res.json({ session: enrichLiveSession(s), role: s.hostId === me.uid ? 'host' : 'participant' });
+    return;
+  }
+  s.pendingRequestUserIds = Array.from(new Set([...(s.pendingRequestUserIds || []), me.uid]));
+  saveDB();
+  const enriched = enrichLiveSession(s);
+  sendToUser(s.hostId, {
+    type: 'live:state',
+    room: s.id,
+    action: 'request_join',
+    userId: me.uid,
+    userName: me.displayName,
+    session: enriched,
+  });
+  res.json({ session: enriched, status: 'requested' });
+});
+
+app.post('/api/live-sessions/:id/invite-respond', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const s = db.liveSessions.find((x) => x.id === req.params.id);
+  if (!s || s.status !== 'live') return void res.status(404).json({ error: 'Live session not active.' });
+  const accept = Boolean(req.body?.accept);
+  const wasInvited = (s.invitedUserIds || []).includes(me.uid);
+  if (!wasInvited) return void res.status(403).json({ error: 'You do not have an active invitation for this live.' });
+  s.invitedUserIds = (s.invitedUserIds || []).filter((id: string) => id !== me.uid);
+  s.pendingRequestUserIds = (s.pendingRequestUserIds || []).filter((id: string) => id !== me.uid);
+  if (accept) {
+    s.participantIds = Array.from(new Set([s.hostId, ...(s.participantIds || []), me.uid]));
+    s.participantsCount = s.participantIds.length;
+  }
+  saveDB();
+  const enriched = enrichLiveSession(s);
+  for (const [sock, meta] of clients.entries()) {
+    if (meta.room === s.id && sock.readyState === WebSocket.OPEN) {
+      sock.send(
+        JSON.stringify({
+          type: 'live:state',
+          room: s.id,
+          action: accept ? 'participant_joined' : 'invite_declined',
+          userId: me.uid,
+          userName: me.displayName,
+          session: enriched,
+        })
+      );
+    }
+  }
+  res.json({ session: enriched, role: accept ? 'participant' : 'viewer' });
+});
+
+app.post('/api/live-sessions/:id/manage-participant', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const s = db.liveSessions.find((x) => x.id === req.params.id);
+  if (!s || s.status === 'ended') return void res.status(404).json({ error: 'Live session not found.' });
+  const targetUserId = String(req.body?.userId || me.uid).trim();
+  const action = String(req.body?.action || '').trim();
+  const isHost = s.hostId === me.uid || isAdminUser(me);
+  if (action === 'leave' && targetUserId === me.uid && me.uid !== s.hostId) {
+    s.participantIds = (s.participantIds || []).filter((id: string) => id !== me.uid);
+    s.participantsCount = Math.max(1, s.participantIds.length);
+  } else if (isHost && action === 'approve') {
+    s.pendingRequestUserIds = (s.pendingRequestUserIds || []).filter((id: string) => id !== targetUserId);
+    s.invitedUserIds = (s.invitedUserIds || []).filter((id: string) => id !== targetUserId);
+    s.participantIds = Array.from(new Set([s.hostId, ...(s.participantIds || []), targetUserId]));
+    s.participantsCount = s.participantIds.length;
+  } else if (isHost && (action === 'decline' || action === 'remove')) {
+    s.pendingRequestUserIds = (s.pendingRequestUserIds || []).filter((id: string) => id !== targetUserId);
+    s.invitedUserIds = (s.invitedUserIds || []).filter((id: string) => id !== targetUserId);
+    if (targetUserId !== s.hostId) {
+      s.participantIds = (s.participantIds || []).filter((id: string) => id !== targetUserId);
+      s.participantsCount = Math.max(1, s.participantIds.length);
+    }
+  } else {
+    return void res.status(403).json({ error: 'Not allowed.' });
+  }
+  saveDB();
+  const enriched = enrichLiveSession(s);
+  for (const [sock, meta] of clients.entries()) {
+    if (meta.room === s.id && sock.readyState === WebSocket.OPEN) {
+      sock.send(
+        JSON.stringify({
+          type: 'live:state',
+          room: s.id,
+          action,
+          userId: targetUserId,
+          session: enriched,
+        })
+      );
+    }
+  }
+  res.json({ session: enriched });
 });
 
 function enrichConversation(conv: any, meUid: string) {
@@ -3871,18 +4276,143 @@ app.get('/api/conversations', requireAuth, (req, res) => {
   res.json({ conversations: list });
 });
 
+function broadcastGroupUpdate(conv: any, actorUid: string, event = 'updated') {
+  for (const uid of conv.memberIds || []) {
+    sendToUser(uid, {
+      type: 'group:updated',
+      conversationId: conv.id,
+      event,
+      actorUid,
+      conversation: enrichConversation(conv, uid),
+    });
+  }
+}
+
 app.patch('/api/conversations/:id/theme', requireAuth, (req, res) => {
   const me = (req as any).user as StoredAccount;
   const conv = db.conversations.find((c) => c.id === req.params.id);
   if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
-  const { bgTheme, bgImageUrl } = req.body || {};
-  conv.bgThemes = conv.bgThemes || {};
-  conv.bgThemes[me.uid] = {
+  const { bgTheme, bgImageUrl, scope = 'me' } = req.body || {};
+  const nextTheme = {
     theme: typeof bgTheme === 'string' ? bgTheme.slice(0, 60) : 'default',
     imageUrl: typeof bgImageUrl === 'string' ? bgImageUrl.slice(0, 600) : '',
   };
+  conv.bgThemes = conv.bgThemes || {};
+  if (scope === 'everyone' && conv.isGroup) {
+    conv.sharedBgTheme = nextTheme;
+    for (const memberId of conv.memberIds || []) {
+      conv.bgThemes[memberId] = { ...nextTheme };
+    }
+    saveDB();
+    broadcastGroupUpdate(conv, me.uid, 'theme_changed');
+    res.json({ ok: true, chatTheme: nextTheme, scope: 'everyone', conversation: enrichConversation(conv, me.uid) });
+    return;
+  }
+  conv.bgThemes[me.uid] = nextTheme;
   saveDB();
-  res.json({ ok: true, chatTheme: conv.bgThemes[me.uid] });
+  res.json({ ok: true, chatTheme: nextTheme, scope: 'me', conversation: enrichConversation(conv, me.uid) });
+});
+
+app.patch('/api/conversations/:id', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const conv = db.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
+  if (!conv.isGroup) return void res.status(400).json({ error: 'Only group chats can be edited.' });
+  const { title, avatarUrl } = req.body || {};
+  let changed = false;
+  if (typeof title === 'string' && title.trim()) {
+    conv.title = title.trim().slice(0, 80);
+    changed = true;
+  }
+  if (typeof avatarUrl === 'string') {
+    if (avatarUrl && !isSafeHttpOrRelativeUrl(avatarUrl)) {
+      return void res.status(400).json({ error: 'Invalid group photo URL.' });
+    }
+    conv.avatarUrl = avatarUrl.slice(0, 600);
+    changed = true;
+  }
+  if (changed) {
+    saveDB();
+    broadcastGroupUpdate(conv, me.uid, 'edited');
+  }
+  res.json({ ok: true, conversation: enrichConversation(conv, me.uid) });
+});
+
+app.post('/api/conversations/:id/members', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const conv = db.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
+  if (!conv.isGroup) return void res.status(400).json({ error: 'Cannot add members to a direct message.' });
+  const requestedIds: string[] = Array.isArray(req.body?.memberIds) ? req.body.memberIds : [];
+  const added: string[] = [];
+  for (const rawId of requestedIds) {
+    const id = String(rawId || '').trim();
+    if (!id || (conv.memberIds || []).includes(id)) continue;
+    const target = db.accounts.find((a) => a.uid === id && a.status !== 'suspended');
+    if (!target) continue;
+    if ((target.blockedIds || []).includes(me.uid) || (me.blockedIds || []).includes(target.uid)) continue;
+    conv.memberIds.push(target.uid);
+    added.push(target.uid);
+    db.notifications.unshift({
+      id: `nt_${crypto.randomUUID()}`,
+      recipientId: target.uid,
+      actorId: me.uid,
+      actorName: me.displayName,
+      type: 'group_added',
+      message: `${me.displayName} added you to group "${conv.title}"`,
+      targetId: conv.id,
+      targetType: 'conversation',
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    });
+  }
+  if (added.length > 0) {
+    saveDB();
+    broadcastGroupUpdate(conv, me.uid, 'members_added');
+  }
+  res.json({ ok: true, addedCount: added.length, conversation: enrichConversation(conv, me.uid) });
+});
+
+app.post('/api/conversations/:id/leave', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const conv = db.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
+  if (!conv.isGroup) return void res.status(400).json({ error: 'Use delete to remove a direct message.' });
+  conv.memberIds = (conv.memberIds || []).filter((id: string) => id !== me.uid);
+  conv.adminIds = (conv.adminIds || []).filter((id: string) => id !== me.uid);
+  if (conv.creatorId === me.uid && conv.memberIds.length > 0) {
+    conv.creatorId = conv.adminIds[0] || conv.memberIds[0];
+    if (!conv.adminIds.includes(conv.creatorId)) conv.adminIds.push(conv.creatorId);
+  }
+  if (conv.memberIds.length === 0) {
+    db.conversations = db.conversations.filter((c) => c.id !== conv.id);
+  }
+  saveDB();
+  broadcastGroupUpdate(conv, me.uid, 'member_left');
+  res.json({ ok: true, left: true });
+});
+
+app.delete('/api/conversations/:id', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const conv = db.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
+  const canDeleteForAll =
+    !conv.isGroup ||
+    conv.creatorId === me.uid ||
+    (conv.adminIds || []).includes(me.uid) ||
+    isAdminUser(me);
+  if (!canDeleteForAll) {
+    return void res.status(403).json({
+      error: 'Only the group creator or a group admin can delete this group for everyone. You can leave the group instead.',
+    });
+  }
+  const notifyMembers = [...(conv.memberIds || [])];
+  db.conversations = db.conversations.filter((c) => c.id !== conv.id);
+  saveDB();
+  for (const uid of notifyMembers) {
+    sendToUser(uid, { type: 'group:updated', conversationId: conv.id, event: 'deleted', actorUid: me.uid });
+  }
+  res.json({ ok: true, deletedForEveryone: true });
 });
 
 app.post('/api/conversations', requireAuth, (req, res) => {
@@ -4187,6 +4717,33 @@ app.patch('/api/conversations/:id/messages/:msgId', requireAuth, (req, res) => {
   }
   saveDB();
   res.json({ message: msg });
+});
+
+app.post('/api/conversations/:id/messages/:msgId/react', requireAuth, (req, res) => {
+  const me = (req as any).user as StoredAccount;
+  const conv = db.conversations.find((c) => c.id === req.params.id);
+  if (!conv || !(conv.memberIds || []).includes(me.uid)) return void res.status(403).json({ error: 'Not a member.' });
+  const msg = (conv.messages || []).find((m: any) => m.id === req.params.msgId);
+  if (!msg) return void res.status(404).json({ error: 'Message not found.' });
+  const emoji = String(req.body?.emoji || '').trim().slice(0, 8);
+  if (!emoji) return void res.status(400).json({ error: 'Choose an emoji reaction.' });
+  msg.reactions = msg.reactions && typeof msg.reactions === 'object' ? msg.reactions : {};
+  const list: string[] = Array.isArray(msg.reactions[emoji]) ? msg.reactions[emoji] : [];
+  const idx = list.indexOf(me.uid);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(me.uid);
+  if (list.length === 0) delete msg.reactions[emoji];
+  else msg.reactions[emoji] = list;
+  saveDB();
+  for (const uid of conv.memberIds || []) {
+    sendToUser(uid, {
+      type: 'chat:reaction',
+      conversationId: conv.id,
+      messageId: msg.id,
+      reactions: msg.reactions,
+    });
+  }
+  res.json({ ok: true, messageId: msg.id, reactions: msg.reactions });
 });
 
 app.delete('/api/conversations/:id/messages/:msgId', requireAuth, (req, res) => {
@@ -4697,6 +5254,76 @@ app.patch('/api/admin/users/:uid', requireAdmin, (req, res) => {
   res.json({ user: sanitizeAccount(target) });
 });
 
+// No-email password recovery request: sends a request to Admin Centre without revealing account existence
+app.post('/api/auth/request-admin-reset', recoveryLimiter, (req: Request, res: Response) => {
+  const rawIdentifier = String(req.body?.identifier || '').trim().slice(0, 120);
+  const note = String(req.body?.note || '').trim().slice(0, 300);
+  if (!rawIdentifier || rawIdentifier.length < 3) {
+    res.status(400).json({ error: 'Enter your username, email, or phone number.' });
+    return;
+  }
+  const matched = findAccountByIdentifier(rawIdentifier);
+  if (!db.helpQuestions) db.helpQuestions = [];
+  const now = new Date().toISOString();
+  db.helpQuestions.unshift({
+    id: `hq_${crypto.randomUUID()}`,
+    userId: matched?.uid || 'guest',
+    userName: matched?.displayName || rawIdentifier,
+    username: matched?.username || '',
+    category: 'password_reset',
+    question: `Password reset request for "${rawIdentifier}"${note ? ` — ${note}` : ''}`,
+    status: 'open',
+    createdAt: now,
+  });
+  pushSecurityEvent(req, 'password_recovery_attempt', {
+    actorUid: matched?.uid,
+    username: matched?.username,
+    summary: matched
+      ? `Admin password reset requested for @${matched.username}`
+      : 'Admin password reset requested for unmatched identifier',
+  });
+  saveDB();
+  res.json({
+    ok: true,
+    message:
+      'Your reset request was sent to the TeenConnect admin team. Contact an admin to receive a temporary password — no email is sent.',
+  });
+});
+
+// Admin / Super Admin direct password reset (for no-email deployments)
+app.post('/api/admin/users/:uid/reset-password', requireAdmin, (req: Request, res: Response) => {
+  const admin = (req as any).user as StoredAccount;
+  const target = db.accounts.find((a) => a.uid === req.params.uid);
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  if (target.role === 'super_admin' && admin.role !== 'super_admin') {
+    res.status(403).json({ error: 'Only a super admin can reset another super admin password.' });
+    return;
+  }
+  const newPassword = String(req.body?.newPassword || '');
+  if (newPassword.length < 6) {
+    res.status(400).json({ error: 'Temporary password must be at least 6 characters.' });
+    return;
+  }
+  target.passwordHash = hashPassword(newPassword);
+  target.tokenVersion = (target.tokenVersion || 0) + 1;
+  target.updatedAt = new Date().toISOString();
+  revokeAllUserSessions(target.uid);
+  pushAudit(admin, 'Reset user password', 'user', target.uid, `@${target.username}`);
+  pushSecurityEvent(req, 'password_reset_completed', {
+    actorUid: target.uid,
+    username: target.username,
+    summary: `Password reset by admin @${admin.username} for @${target.username}`,
+  });
+  saveDB();
+  res.json({
+    ok: true,
+    message: `Password reset for @${target.username}. All previous sessions were signed out.`,
+  });
+});
+
 app.patch('/api/admin/reports/:id', requireAdmin, (req, res) => {
   const admin = (req as any).user as StoredAccount;
   const r = db.reports.find((x) => x.id === req.params.id);
@@ -5087,6 +5714,55 @@ app.get('/api/admin/system-status', requireAdmin, (_req: Request, res: Response)
   });
 });
 
+app.get('/api/admin/export-backup', requireAdmin, async (req: Request, res: Response) => {
+  const admin = (req as any).user as StoredAccount;
+  if (admin.role !== 'super_admin') {
+    res.status(403).json({ error: 'Only the Super Admin owner can export a full data backup.' });
+    return;
+  }
+  const pgMediaCount = await listPostgresMediaCount();
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    storage: getStorageStatus(),
+    pgMediaCount,
+    note: 'Sessions and active reset tokens are excluded for safety. UIDs, password hashes, roles, content, and relationships are preserved.',
+    accounts: db.accounts,
+    follows: db.follows,
+    posts: db.posts,
+    stories: db.stories,
+    moods: db.moods,
+    faceoffs: db.faceoffs,
+    liveSessions: db.liveSessions,
+    conversations: db.conversations,
+    notifications: db.notifications,
+    communities: db.communities,
+    challenges: db.challenges,
+    events: db.events,
+    memories: db.memories,
+    reports: db.reports,
+    announcements: db.announcements,
+    auditLogs: db.auditLogs,
+    aiThreads: db.aiThreads,
+    moodPlaylists: db.moodPlaylists,
+    adOrders: db.adOrders,
+    helpQuestions: db.helpQuestions || [],
+    settings: db.settings,
+  };
+  pushAudit(
+    admin,
+    'Exported safe database backup JSON',
+    'system',
+    'export-backup',
+    `Accounts=${db.accounts.length}, Posts=${db.posts.length}`
+  );
+  saveDB();
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Content-Disposition', `attachment; filename="teenconn-backup-${stamp}.json"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(JSON.stringify(payload, null, 2));
+});
+
 app.get('/api/admin/export-project', requireAdmin, (req: Request, res: Response) => {
   const admin = (req as any).user as StoredAccount;
   if (admin.role !== 'super_admin') {
@@ -5206,15 +5882,26 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
   const inputPrompt = [...(contextLines.length ? ['Previous conversation:', ...contextLines, ''] : []), `User: ${message}`].join('\n');
 
   try {
+    const withTimeout = <T,>(promise: Promise<T>, ms: number) =>
+      Promise.race<T>([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error('REQUEST_TIMEOUT')), ms)
+        ),
+      ]);
+
     const [interaction, images] = await Promise.all([
-      ai.interactions.create({
-        model: 'gemini-helium',
-        input: inputPrompt,
-        system_instruction: `${ASK_VOX_INSTRUCTION} ${modeHint}`,
-        tools: [{ type: 'google_search' }],
-        generation_config: { thinking_level: 'minimal' },
-        store: false,
-      }),
+      withTimeout(
+        ai.interactions.create({
+          model: 'gemini-helium',
+          input: inputPrompt,
+          system_instruction: `${ASK_VOX_INSTRUCTION} ${modeHint}`,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+        28_000
+      ),
       wantsImages ? searchWikimediaImages(message) : Promise.resolve([]),
     ]);
 
@@ -5267,7 +5954,25 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
 
     res.json({ reply, sources, images, model: 'Ask Vox AI', threadId: savedThreadId });
   } catch (err: unknown) {
-    console.error('Ask Vox API error:', err);
+    const rawMsg = String((err as any)?.message || '');
+    const status = Number((err as any)?.status || (err as any)?.statusCode || 0);
+    console.error('Ask Vox API error:', rawMsg || err);
+    if (rawMsg === 'REQUEST_TIMEOUT') {
+      res.status(504).json({ error: 'Ask Vox timed out waiting for a reply. Please try again.' });
+      return;
+    }
+    if (status === 401 || status === 403 || /api key/i.test(rawMsg)) {
+      res.status(503).json({
+        error: 'Ask Vox API key is invalid or unauthorized. Please verify GEMINI_API_KEY in server environment variables.',
+      });
+      return;
+    }
+    if (status === 429 || /rate limit|quota/i.test(rawMsg)) {
+      res.status(429).json({
+        error: 'Ask Vox hit a temporary rate limit. Please wait a few seconds and retry.',
+      });
+      return;
+    }
     res.status(502).json({ error: 'Could not generate a response right now. Please retry.' });
   }
 });
@@ -5278,7 +5983,7 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({
   noServer: true,
-  maxPayload: 32 * 1024, // 32 KB frame limit
+  maxPayload: 256 * 1024, // 256 KB frame limit for modern WebRTC SDP + ICE
 });
 
 server.on('upgrade', (req, socket, head) => {
@@ -5525,6 +6230,44 @@ wss.on('connection', (ws: WebSocket & { isAlive?: boolean }, _req: http.Incoming
         return;
       }
 
+      if (msg.type === 'live:signal' && typeof msg.toUserId === 'string') {
+        const targetId = msg.toUserId.slice(0, 128);
+        if (targetId === sender.userId) return;
+        const payload = JSON.stringify({
+          type: 'live:signal',
+          room: sender.room,
+          fromUserId: sender.userId,
+          fromName: sender.userName,
+          toUserId: targetId,
+          signalType: typeof msg.signalType === 'string' ? msg.signalType.slice(0, 24) : 'offer',
+          offer: msg.offer && typeof msg.offer === 'object' ? msg.offer : undefined,
+          answer: msg.answer && typeof msg.answer === 'object' ? msg.answer : undefined,
+          candidate: msg.candidate && typeof msg.candidate === 'object' ? msg.candidate : undefined,
+        });
+        for (const [sock, meta] of clients.entries()) {
+          if (meta.room === sender.room && meta.userId === targetId && sock.readyState === WebSocket.OPEN) {
+            sock.send(payload);
+          }
+        }
+        return;
+      }
+
+      if (msg.type === 'live:state') {
+        const outbound = JSON.stringify({
+          type: 'live:state',
+          room: sender.room,
+          userId: sender.userId,
+          userName: sender.userName,
+          micOn: typeof msg.micOn === 'boolean' ? msg.micOn : undefined,
+          camOn: typeof msg.camOn === 'boolean' ? msg.camOn : undefined,
+          role: msg.role === 'host' || msg.role === 'participant' || msg.role === 'viewer' ? msg.role : undefined,
+        });
+        for (const [sock, meta] of clients.entries()) {
+          if (meta.room === sender.room && sock.readyState === WebSocket.OPEN) sock.send(outbound);
+        }
+        return;
+      }
+
       if (msg.type === 'room:event' && typeof msg.eventName === 'string') {
         const outbound = JSON.stringify({
           type: 'room:event',
@@ -5554,6 +6297,17 @@ wss.on('connection', (ws: WebSocket & { isAlive?: boolean }, _req: http.Incoming
 });
 
 async function start() {
+  // Initialize permanent storage (PostgreSQL when DATABASE_URL is configured, else local JSON)
+  const storageInit = await initStorage(DB_FILE, UPLOADS_DIR);
+  if (storageInit.mode === 'postgres' && storageInit.initialState) {
+    db = {
+      ...createEmptyDB(),
+      ...storageInit.initialState,
+      settings: { ...DEFAULT_SETTINGS, ...(storageInit.initialState.settings || {}) },
+    };
+    migrateDB();
+  }
+
   // Always return JSON 404 for unknown API routes (never fall through to SPA index.html)
   app.use('/api/*', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -5623,15 +6377,24 @@ async function start() {
       express.static(distDir, {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html') || filePath.endsWith('sw.js') || filePath.endsWith('.webmanifest')) {
-            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })
     );
-    app.get('*', (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/api/') ||
+        /\.(js|mjs|css|map|png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(req.path)
+      ) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(404).send('Not found');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -5653,7 +6416,7 @@ async function start() {
     }
   });
 
-  // Graceful shutdown for Cloud Run SIGTERM / SIGINT
+  // Graceful shutdown for Cloud Run / Render SIGTERM / SIGINT
   const shutdown = (signal: string) => {
     logEvent('info', 'server_shutting_down', { signal });
     clearInterval(wsHeartbeat);
@@ -5670,8 +6433,10 @@ async function start() {
       }
     }
     wss.close();
-    server.close(() => {
-      process.exit(0);
+    void closeStorage().finally(() => {
+      server.close(() => {
+        process.exit(0);
+      });
     });
     setTimeout(() => process.exit(1), 8_000).unref();
   };

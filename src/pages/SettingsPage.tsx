@@ -685,7 +685,7 @@ export function SettingsPage() {
                 Open Profile
               </button>
               <button
-                onClick={signOut}
+                onClick={() => void signOut('require-password')}
                 className="tc-btn-primary px-3.5 py-2 text-xs font-bold flex items-center gap-1.5"
               >
                 <LogOut className="w-3.5 h-3.5" /> Switch Account

@@ -143,7 +143,7 @@ function MainRouter() {
           </button>
           <button
             type="button"
-            onClick={signOut}
+            onClick={() => void signOut('require-password')}
             className="w-full text-xs text-zinc-400 hover:text-white underline"
           >
             Sign out instead

@@ -54,6 +54,23 @@ body {
   contain-intrinsic-size: 0 460px;
 }
 
+.tc-safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.tc-safe-top {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+}
+
+/* Prevent iOS Safari from auto-zooming on focused inputs and breaking layout */
+@media (max-width: 767px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
 h1, h2, h3, .font-display {
   font-family: var(--tc-font-display);
   text-wrap: balance;

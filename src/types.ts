@@ -350,16 +350,31 @@ export interface HelpQuestionItem {
   createdAt: string;
 }
 
+export interface LiveParticipantProfile {
+  uid: string;
+  displayName: string;
+  username: string;
+  photoUrl?: string;
+  role: 'host' | 'participant';
+}
+
 export interface LiveSessionItem {
   id: string;
   hostId: string;
   hostName: string;
   hostUsername: string;
+  hostPhotoUrl?: string;
   title: string;
   description?: string;
   sessionType: 'music' | 'listening' | 'audio' | 'video' | 'watch' | 'fashion' | 'creative';
   status: 'live' | 'scheduled' | 'ended';
   participantsCount: number;
+  viewersCount?: number;
+  participantIds?: string[];
+  participantProfiles?: LiveParticipantProfile[];
+  invitedUserIds?: string[];
+  pendingRequestUserIds?: string[];
+  pendingRequestProfiles?: Array<{ uid: string; displayName: string; username: string; photoUrl?: string }>;
   createdAt: string;
 }
 
@@ -400,6 +415,7 @@ export interface MessageItem {
   readBy?: string[];
   seenBy?: string[];
   savedBy?: string[];
+  reactions?: Record<string, string[]>;
   createdAt: string;
 }
 
@@ -408,6 +424,7 @@ export interface ConversationItem {
   isGroup: boolean;
   title: string;
   displayTitle?: string;
+  avatarUrl?: string;
   peer?: UserProfile | null;
   memberProfiles?: UserProfile[];
   creatorId: string;
@@ -417,6 +434,7 @@ export interface ConversationItem {
   savedBy?: string[];
   unreadCount?: number;
   bgThemes?: Record<string, { theme: string; imageUrl?: string }>;
+  sharedBgTheme?: { theme: string; imageUrl?: string };
   lastMessageText: string;
   lastMessageAt: string;
   createdAt: string;

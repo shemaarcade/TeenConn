@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Send, Trash2, Sparkles, ExternalLink, Globe, Image as ImageIcon, Mic, MicOff, History, X } from 'lucide-react';
+import { Bot, Send, Trash2, Sparkles, ExternalLink, Globe, Image as ImageIcon, Mic, MicOff, History, X, AlertCircle, RotateCcw } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useApp } from '../contexts/AppContext';
 import { safeUrl } from '../lib/utils';
@@ -31,6 +31,7 @@ export function AskVoxPage() {
   const [sending, setSending] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [listening, setListening] = useState(false);
+  const [lastError, setLastError] = useState<{ prompt: string; message: string } | null>(null);
   const recognitionRef = useRef<any>(null);
 
   const loadThreads = () => {
@@ -90,15 +91,15 @@ export function AskVoxPage() {
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || sending) return;
+  const sendPrompt = async (promptText: string) => {
+    if (!promptText.trim() || sending) return;
     if (listening) {
       recognitionRef.current?.stop?.();
       setListening(false);
     }
-    const text = input.trim();
+    const text = promptText.trim();
     const userMsg: AiChatMessage = { role: 'user', text, ts: new Date().toISOString() };
+    setLastError(null);
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setSending(true);
@@ -131,11 +132,18 @@ export function AskVoxPage() {
       if (res.threadId) setActiveThreadId(res.threadId);
       loadThreads();
     } catch (err: any) {
-      showToast(err?.message || 'Ask Vox is temporarily unavailable.', 'error');
+      const errMsg = err?.message || 'Ask Vox is temporarily unavailable. Please try again in a moment.';
+      setLastError({ prompt: text, message: errMsg });
+      showToast(errMsg, 'error');
     } finally {
       setSending(false);
       setVoxPending(false);
     }
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await sendPrompt(input);
   };
 
   const deleteThread = async (id: string) => {
@@ -295,6 +303,24 @@ export function AskVoxPage() {
           {sending && (
             <div className="flex items-center gap-2 text-xs text-[var(--tc-accent)] animate-pulse px-1">
               <Globe className="w-3.5 h-3.5" /> Searching web &amp; preparing answer...
+            </div>
+          )}
+          {lastError && !sending && (
+            <div className="max-w-[90%] rounded-2xl border border-red-500/35 bg-red-500/10 px-4 py-3 text-xs text-red-300 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                <div className="space-y-1">
+                  <div className="font-bold text-red-200">Ask Vox could not reply</div>
+                  <p className="leading-relaxed">{lastError.message}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void sendPrompt(lastError.prompt)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-100 font-bold transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Retry question
+              </button>
             </div>
           )}
         </div>

@@ -35,6 +35,9 @@ import {
   Pencil,
   Copy,
   Download,
+  ChevronLeft,
+  LogOut,
+  UserPlus,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { useRealtime } from '../contexts/RealtimeContext';
@@ -116,12 +119,26 @@ export function MessagesPage() {
   const [viewLimit, setViewLimit] = useState<0 | 1 | 2>(0);
   const [viewingMedia, setViewingMedia] = useState<MessageItem | null>(null);
 
-  // Reply / Edit / Forward / Message Actions menu
+  // Reply / Edit / Forward / Message Actions menu (fixed popover on desktop, bottom sheet on mobile)
   const [replyingTo, setReplyingTo] = useState<{ id: string; senderName: string; text: string; type?: string } | null>(null);
   const [editingMsg, setEditingMsg] = useState<MessageItem | null>(null);
-  const [openMsgMenuId, setOpenMsgMenuId] = useState<string | null>(null);
+  const [msgMenuState, setMsgMenuState] = useState<{ msg: MessageItem; top: number; left: number; mine: boolean } | null>(null);
   const [forwardingMsg, setForwardingMsg] = useState<MessageItem | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [mobileThreadOpen, setMobileThreadOpen] = useState(Boolean(activeConversationId));
+
+  // Group Details modal state
+  const [groupDetailsOpen, setGroupDetailsOpen] = useState(false);
+  const [groupEditTitle, setGroupEditTitle] = useState('');
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [groupAddOpen, setGroupAddOpen] = useState(false);
+  const [groupAddSelected, setGroupAddSelected] = useState<string[]>([]);
+  const [groupLeaveConfirm, setGroupLeaveConfirm] = useState(false);
+  const [groupDeleteConfirm, setGroupDeleteConfirm] = useState(false);
+  const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Pending wallpaper change asking scope for groups ("Only me" vs "Everyone in this group")
+  const [pendingThemeChoice, setPendingThemeChoice] = useState<{ theme: string; imageUrl: string } | null>(null);
 
   // Voice Note Recording + remembered mic permission stream
   const [recording, setRecording] = useState(false);
@@ -146,16 +163,15 @@ export function MessagesPage() {
   const composerInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
-  // Close triple-dot message menu on outside click
+  // Close message action menu on Escape or outside click
   useEffect(() => {
-    if (!openMsgMenuId) return;
-    const onDocClick = () => setOpenMsgMenuId(null);
-    const t = setTimeout(() => document.addEventListener('click', onDocClick), 0);
-    return () => {
-      clearTimeout(t);
-      document.removeEventListener('click', onDocClick);
+    if (!msgMenuState) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMsgMenuState(null);
     };
-  }, [openMsgMenuId]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [msgMenuState]);
 
   useEffect(() => {
     return () => {
@@ -279,11 +295,61 @@ export function MessagesPage() {
       );
     };
 
+    const onGroupUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        conversationId: string;
+        event: string;
+        conversation?: ConversationItem;
+      }>).detail;
+      if (!detail?.conversationId) return;
+      if (detail.event === 'deleted') {
+        setConversations((prev) => prev.filter((c) => c.id !== detail.conversationId));
+        if (activeConversationId === detail.conversationId) {
+          setActiveConversationId(null);
+          setMobileThreadOpen(false);
+          setGroupDetailsOpen(false);
+        }
+        return;
+      }
+      if (detail.conversation) {
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === detail.conversationId);
+          if (!exists) return [detail.conversation!, ...prev];
+          return prev.map((c) => (c.id === detail.conversationId ? detail.conversation! : c));
+        });
+      }
+    };
+
+    const onChatReaction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        conversationId: string;
+        messageId: string;
+        reactions: Record<string, string[]>;
+      }>).detail;
+      if (!detail?.conversationId || !detail?.messageId) return;
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id !== detail.conversationId
+            ? c
+            : {
+                ...c,
+                messages: (c.messages || []).map((m) =>
+                  m.id === detail.messageId ? { ...m, reactions: detail.reactions } : m
+                ),
+              }
+        )
+      );
+    };
+
     window.addEventListener('tc-chat-message', onLiveMsg);
     window.addEventListener('tc-chat-read', onLiveRead);
+    window.addEventListener('tc-group-updated', onGroupUpdated);
+    window.addEventListener('tc-chat-reaction', onChatReaction);
     return () => {
       window.removeEventListener('tc-chat-message', onLiveMsg);
       window.removeEventListener('tc-chat-read', onLiveRead);
+      window.removeEventListener('tc-group-updated', onGroupUpdated);
+      window.removeEventListener('tc-chat-reaction', onChatReaction);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConversationId, user?.uid]);
@@ -553,37 +619,180 @@ export function MessagesPage() {
     setRecording(false);
   };
 
-  const applyChatTheme = async (theme: string, imageUrl = '') => {
+  const applyChatTheme = async (theme: string, imageUrl = '', scope: 'me' | 'everyone' = 'me') => {
     if (!activeConv || !user) return;
     try {
-      await apiFetch(`/api/conversations/${activeConv.id}/theme`, {
+      const res = await apiFetch<{ conversation?: ConversationItem }>(`/api/conversations/${activeConv.id}/theme`, {
         method: 'PATCH',
-        body: JSON.stringify({ bgTheme: theme, bgImageUrl: imageUrl }),
+        body: JSON.stringify({ bgTheme: theme, bgImageUrl: imageUrl, scope }),
       });
       setConversations((prev) =>
-        prev.map((c) =>
-          c.id === activeConv.id
-            ? { ...c, bgThemes: { ...(c.bgThemes || {}), [user.uid]: { theme, imageUrl } } }
-            : c
-        )
+        prev.map((c) => {
+          if (c.id !== activeConv.id) return c;
+          if (res.conversation) return res.conversation;
+          return {
+            ...c,
+            bgThemes: { ...(c.bgThemes || {}), [user.uid]: { theme, imageUrl } },
+          };
+        })
       );
-      showToast(imageUrl ? 'Chat wallpaper updated!' : 'Chat theme updated!', 'success');
+      showToast(
+        scope === 'everyone'
+          ? 'Group wallpaper updated for everyone!'
+          : imageUrl
+          ? 'Chat wallpaper updated for you!'
+          : 'Chat theme updated for you!',
+        'success'
+      );
     } catch {
       showToast('Could not save chat theme.', 'error');
+    }
+  };
+
+  const selectThemeOrPromptScope = (theme: string, imageUrl = '') => {
+    if (activeConv?.isGroup) {
+      setThemeOpen(false);
+      setPendingThemeChoice({ theme, imageUrl });
+    } else {
+      void applyChatTheme(theme, imageUrl, 'me');
+      setThemeOpen(false);
     }
   };
 
   const handleUploadBgImage = async (file: File) => {
     try {
       const res = await uploadMediaFile(file);
-      await applyChatTheme('custom', res.url);
-      setThemeOpen(false);
+      selectThemeOrPromptScope('custom', res.url);
     } catch (err: any) {
       showToast(err?.message || 'Could not upload wallpaper.', 'error');
     }
   };
 
+  const handleReactMessage = async (msgId: string, emoji: string) => {
+    if (!activeConv) return;
+    try {
+      const res = await apiFetch<{ reactions: Record<string, string[]> }>(
+        `/api/conversations/${activeConv.id}/messages/${msgId}/react`,
+        { method: 'POST', body: JSON.stringify({ emoji }) }
+      );
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id !== activeConv.id
+            ? c
+            : {
+                ...c,
+                messages: (c.messages || []).map((m) =>
+                  m.id === msgId ? { ...m, reactions: res.reactions } : m
+                ),
+              }
+        )
+      );
+    } catch {
+      showToast('Could not add reaction.', 'error');
+    }
+  };
+
+  const handleRenameGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeConv?.isGroup || !groupEditTitle.trim()) return;
+    setGroupSaving(true);
+    try {
+      const res = await apiFetch<{ conversation: ConversationItem }>(`/api/conversations/${activeConv.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: groupEditTitle.trim() }),
+      });
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? res.conversation : c)));
+      showToast('Group name updated!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not rename group.', 'error');
+    } finally {
+      setGroupSaving(false);
+    }
+  };
+
+  const handleUploadGroupPhoto = async (file: File) => {
+    if (!activeConv?.isGroup) return;
+    setGroupSaving(true);
+    try {
+      const up = await uploadMediaFile(file);
+      const res = await apiFetch<{ conversation: ConversationItem }>(`/api/conversations/${activeConv.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ avatarUrl: up.url }),
+      });
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? res.conversation : c)));
+      showToast('Group photo updated!', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload group photo.', 'error');
+    } finally {
+      setGroupSaving(false);
+    }
+  };
+
+  const handleAddGroupMembers = async () => {
+    if (!activeConv?.isGroup || groupAddSelected.length === 0) return;
+    setGroupSaving(true);
+    try {
+      const res = await apiFetch<{ conversation: ConversationItem; addedCount: number }>(
+        `/api/conversations/${activeConv.id}/members`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ memberIds: groupAddSelected }),
+        }
+      );
+      setConversations((prev) => prev.map((c) => (c.id === activeConv.id ? res.conversation : c)));
+      setGroupAddSelected([]);
+      setGroupAddOpen(false);
+      showToast(
+        res.addedCount > 0
+          ? `Added ${res.addedCount} member${res.addedCount === 1 ? '' : 's'} to the group.`
+          : 'No new members could be added (privacy or already in group).',
+        res.addedCount > 0 ? 'success' : 'info'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Could not add members.', 'error');
+    } finally {
+      setGroupSaving(false);
+    }
+  };
+
+  const handleLeaveGroup = async () => {
+    if (!activeConv?.isGroup) return;
+    setGroupLeaveConfirm(false);
+    try {
+      await apiFetch(`/api/conversations/${activeConv.id}/leave`, { method: 'POST' });
+      setConversations((prev) => prev.filter((c) => c.id !== activeConv.id));
+      setActiveConversationId(null);
+      setMobileThreadOpen(false);
+      setGroupDetailsOpen(false);
+      showToast('You left the group.', 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not leave group.', 'error');
+    }
+  };
+
+  const handleDeleteGroup = async () => {
+    if (!activeConv?.isGroup) return;
+    setGroupDeleteConfirm(false);
+    try {
+      await apiFetch(`/api/conversations/${activeConv.id}`, { method: 'DELETE' });
+      setConversations((prev) => prev.filter((c) => c.id !== activeConv.id));
+      setActiveConversationId(null);
+      setMobileThreadOpen(false);
+      setGroupDetailsOpen(false);
+      showToast('Group deleted for everyone.', 'info');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not delete group.', 'error');
+    }
+  };
+
   const handlePeerHeaderClick = (target: UserProfile | null) => {
+    if (activeConv?.isGroup) {
+      setGroupEditTitle(activeConv.title || '');
+      setGroupAddSelected([]);
+      setGroupAddOpen(false);
+      setGroupDetailsOpen(true);
+      return;
+    }
     if (!target) return;
     if (activeStoryAuthorIds.has(target.uid)) {
       setPeerChoiceOpen(target);
@@ -790,10 +999,14 @@ export function MessagesPage() {
         </div>
       )}
 
-      {/* Main Split Inbox */}
-      <div className="tc-card grid grid-cols-1 md:grid-cols-3 min-h-[540px] overflow-hidden">
+      {/* Main Split Inbox — full-height WhatsApp-style mobile view switcher + desktop split */}
+      <div className="tc-card grid grid-cols-1 md:grid-cols-3 h-[calc(100dvh-11rem)] md:h-[calc(100dvh-8.5rem)] min-h-[460px] overflow-hidden">
         {/* Left Conversation List */}
-        <div className="border-b md:border-b-0 md:border-r border-[var(--tc-border)] flex flex-col max-h-72 md:max-h-[620px]">
+        <div
+          className={`${
+            mobileThreadOpen && activeConv ? 'hidden md:flex' : 'flex'
+          } border-b md:border-b-0 md:border-r border-[var(--tc-border)] flex-col h-full overflow-hidden`}
+        >
           <div className="p-3 space-y-2 border-b border-[var(--tc-border)]">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[var(--tc-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -831,15 +1044,26 @@ export function MessagesPage() {
                 return (
                   <button
                     key={c.id}
-                    onClick={() => setActiveConversationId(c.id)}
+                    onClick={() => {
+                      setActiveConversationId(c.id);
+                      setMobileThreadOpen(true);
+                    }}
                     className={`w-full flex items-center gap-2.5 text-left p-2.5 rounded-xl transition-colors ${
                       isActive ? 'bg-[var(--tc-accent-soft)] border border-[var(--tc-accent)]/40' : 'hover:bg-[var(--tc-surface-muted)]'
                     }`}
                   >
                     {c.isGroup ? (
-                      <div className="w-10 h-10 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center shrink-0">
-                        <Users className="w-5 h-5" />
-                      </div>
+                      c.avatarUrl ? (
+                        <img
+                          src={safeUrl(c.avatarUrl)}
+                          alt={c.title}
+                          className="w-10 h-10 rounded-full object-cover border border-[var(--tc-accent)]/40 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-10 h-10 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center shrink-0">
+                          <Users className="w-5 h-5" />
+                        </div>
+                      )
                     ) : (
                       <Avatar
                         name={c.displayTitle || c.title}
@@ -883,7 +1107,11 @@ export function MessagesPage() {
         </div>
 
         {/* Right Active Thread */}
-        <div className="md:col-span-2 flex flex-col max-h-[620px]">
+        <div
+          className={`${
+            mobileThreadOpen && activeConv ? 'flex' : 'hidden md:flex'
+          } md:col-span-2 flex-col h-full overflow-hidden`}
+        >
           {!activeConv ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-[var(--tc-muted)] gap-2">
               <MessageCircle className="w-9 h-9 text-[var(--tc-accent)] opacity-75" />
@@ -891,48 +1119,69 @@ export function MessagesPage() {
             </div>
           ) : (
             <>
-              {/* Chat Header with Avatar, Online status, Profile/Story link, Wallpaper, Voice/Video Call & Save */}
-              <div className="px-4 py-3 border-b border-[var(--tc-border)] flex items-center justify-between gap-3">
-                <button
-                  onClick={() => handlePeerHeaderClick(peer)}
-                  className="flex items-center gap-2.5 min-w-0 text-left"
-                >
-                  {activeConv.isGroup ? (
-                    <div className="w-9 h-9 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center shrink-0">
-                      <Users className="w-4 h-4" />
-                    </div>
-                  ) : (
-                    <Avatar
-                      name={activeConv.displayTitle || activeConv.title}
-                      photoUrl={peer?.photoUrl}
-                      vibeScore={peer?.vibeScore}
-                      isOnline={Boolean(peer?.isOnline)}
-                      size={38}
-                      ring={peer ? activeStoryAuthorIds.has(peer.uid) : false}
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1 font-display font-bold text-sm truncate">
-                      <span className="truncate">{activeConv.displayTitle || activeConv.title}</span>
-                      {peer && <VibeBadge vibeScore={peer.vibeScore} isVerified={peer.isVerified} size={13} />}
-                    </div>
-                    <div className="text-[11px] truncate flex items-center gap-1.5">
-                      {typingByConv[activeConv.id] ? (
-                        <span className="text-[var(--tc-accent)] font-bold animate-pulse">
-                          {activeConv.isGroup ? `${typingByConv[activeConv.id].name} is typing...` : 'typing...'}
-                        </span>
-                      ) : activeConv.isGroup ? (
-                        <span className="text-[var(--tc-muted)]">{activeConv.memberIds.length} members</span>
-                      ) : peer?.isOnline ? (
-                        <span className="text-[var(--tc-accent)] font-semibold">● Active now</span>
-                      ) : peer?.lastActiveAt ? (
-                        <span className="text-[var(--tc-muted)]">Active {formatRelativeTime(peer.lastActiveAt)}</span>
+              {/* Chat Header with Mobile Back, Avatar, Group Details trigger, Wallpaper, Calls & Save */}
+              <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-b border-[var(--tc-border)] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobileThreadOpen(false)}
+                    className="md:hidden p-1.5 -ml-1 rounded-xl hover:bg-[var(--tc-surface-muted)] text-[var(--tc-ink)] shrink-0"
+                    aria-label="Back to chats"
+                  >
+                    <ChevronLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePeerHeaderClick(peer)}
+                    className="flex items-center gap-2.5 min-w-0 text-left flex-1"
+                  >
+                    {activeConv.isGroup ? (
+                      activeConv.avatarUrl ? (
+                        <img
+                          src={safeUrl(activeConv.avatarUrl)}
+                          alt={activeConv.title}
+                          className="w-9 h-9 rounded-full object-cover border border-[var(--tc-accent)]/40 shrink-0"
+                        />
                       ) : (
-                        <span className="text-[var(--tc-muted)]">@{peer?.username || 'chat'}</span>
-                      )}
+                        <div className="w-9 h-9 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center shrink-0">
+                          <Users className="w-4 h-4" />
+                        </div>
+                      )
+                    ) : (
+                      <Avatar
+                        name={activeConv.displayTitle || activeConv.title}
+                        photoUrl={peer?.photoUrl}
+                        vibeScore={peer?.vibeScore}
+                        isOnline={Boolean(peer?.isOnline)}
+                        size={38}
+                        ring={peer ? activeStoryAuthorIds.has(peer.uid) : false}
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1 font-display font-bold text-sm truncate">
+                        <span className="truncate">{activeConv.displayTitle || activeConv.title}</span>
+                        {peer && <VibeBadge vibeScore={peer.vibeScore} isVerified={peer.isVerified} size={13} />}
+                      </div>
+                      <div className="text-[11px] truncate flex items-center gap-1.5">
+                        {typingByConv[activeConv.id] ? (
+                          <span className="text-[var(--tc-accent)] font-bold animate-pulse">
+                            {activeConv.isGroup ? `${typingByConv[activeConv.id].name} is typing...` : 'typing...'}
+                          </span>
+                        ) : activeConv.isGroup ? (
+                          <span className="text-[var(--tc-muted)]">
+                            {activeConv.memberIds.length} members · Tap for details
+                          </span>
+                        ) : peer?.isOnline ? (
+                          <span className="text-[var(--tc-accent)] font-semibold">● Active now</span>
+                        ) : peer?.lastActiveAt ? (
+                          <span className="text-[var(--tc-muted)]">Active {formatRelativeTime(peer.lastActiveAt)}</span>
+                        ) : (
+                          <span className="text-[var(--tc-muted)]">@{peer?.username || 'chat'}</span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </button>
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-1">
                   <button
@@ -1191,9 +1440,36 @@ export function MessagesPage() {
                                 <Check className="w-3 h-3" />
                               ))}
                           </div>
+
+                          {m.reactions && Object.keys(m.reactions).length > 0 && (
+                            <div className={`flex flex-wrap gap-1 pt-1 ${mine ? 'justify-end' : 'justify-start'}`}>
+                              {Object.entries(m.reactions).map(([emoji, uids]) => {
+                                if (!Array.isArray(uids) || uids.length === 0) return null;
+                                const reacted = uids.includes(user?.uid || '');
+                                return (
+                                  <button
+                                    key={emoji}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleReactMessage(m.id, emoji);
+                                    }}
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold border transition ${
+                                      reacted
+                                        ? 'bg-black/30 border-white/40 text-white'
+                                        : 'bg-black/15 border-transparent hover:border-white/25'
+                                    }`}
+                                  >
+                                    <span>{emoji}</span>
+                                    <span>{uids.length}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
 
-                        {/* Reply icon + Triple-dot Actions Menu */}
+                        {/* Reply icon + Triple-dot Actions Menu (opens unclipped fixed/bottom-sheet popover) */}
                         <div className="relative flex items-center gap-0.5 shrink-0 mb-0.5">
                           <button
                             type="button"
@@ -1217,7 +1493,25 @@ export function MessagesPage() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setOpenMsgMenuId((prev) => (prev === m.id ? null : m.id));
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const menuW = 216;
+                              const menuH = 260;
+                              const left = Math.max(
+                                12,
+                                Math.min(
+                                  window.innerWidth - menuW - 12,
+                                  mine ? rect.right - menuW : rect.left
+                                )
+                              );
+                              const top = Math.max(
+                                12,
+                                rect.top - menuH < 12
+                                  ? Math.min(window.innerHeight - menuH - 12, rect.bottom + 6)
+                                  : rect.top - menuH - 6
+                              );
+                              setMsgMenuState((prev) =>
+                                prev?.msg.id === m.id ? null : { msg: m, top, left, mine }
+                              );
                             }}
                             className="p-1.5 rounded-lg text-[var(--tc-muted)] hover:text-[var(--tc-accent)] hover:bg-[var(--tc-surface-muted)] transition-colors"
                             title="More actions"
@@ -1225,96 +1519,6 @@ export function MessagesPage() {
                           >
                             <MoreVertical className="w-3.5 h-3.5" />
                           </button>
-
-                          {openMsgMenuId === m.id && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className={`absolute bottom-8 ${
-                                mine ? 'right-0' : 'left-0'
-                              } z-30 min-w-[155px] rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] shadow-2xl py-1 text-xs font-semibold`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMsgMenuId(null);
-                                  setEditingMsg(null);
-                                  setReplyingTo({
-                                    id: m.id,
-                                    senderName: mine ? 'You' : m.senderName,
-                                    text: m.text || (m.fileName ? m.fileName : `[${m.type || 'attachment'}]`),
-                                    type: m.type,
-                                  });
-                                  composerInputRef.current?.focus();
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--tc-surface-muted)] text-left"
-                              >
-                                <Reply className="w-3.5 h-3.5 text-[var(--tc-accent)]" /> Reply
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMsgMenuId(null);
-                                  setForwardingMsg(m);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--tc-surface-muted)] text-left"
-                              >
-                                <Forward className="w-3.5 h-3.5 text-[var(--tc-accent)]" /> Forward
-                              </button>
-                              {m.text && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMsgMenuId(null);
-                                    navigator.clipboard?.writeText(m.text || '').then(
-                                      () => showToast('Message copied!', 'success'),
-                                      () => showToast('Could not copy text.', 'error')
-                                    );
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--tc-surface-muted)] text-left"
-                                >
-                                  <Copy className="w-3.5 h-3.5 text-[var(--tc-muted)]" /> Copy text
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMsgMenuId(null);
-                                  toggleSaveMsg(m.id);
-                                }}
-                                className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--tc-surface-muted)] text-left"
-                              >
-                                <Bookmark className={`w-3.5 h-3.5 ${saved ? 'fill-[var(--tc-accent)] text-[var(--tc-accent)]' : 'text-[var(--tc-muted)]'}`} />
-                                {saved ? 'Unsave' : 'Save'}
-                              </button>
-                              {mine && (!m.type || m.type === 'text') && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMsgMenuId(null);
-                                    setReplyingTo(null);
-                                    setEditingMsg(m);
-                                    setText(m.text || '');
-                                    composerInputRef.current?.focus();
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[var(--tc-surface-muted)] text-left"
-                                >
-                                  <Pencil className="w-3.5 h-3.5 text-[var(--tc-accent)]" /> Edit
-                                </button>
-                              )}
-                              {mine && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMsgMenuId(null);
-                                    setDeleteTarget(m.id);
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2 hover:bg-red-500/15 text-red-400 text-left border-t border-[var(--tc-border)] mt-1 pt-2"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                                </button>
-                              )}
-                            </div>
-                          )}
                         </div>
                       </div>
                     </div>
@@ -1812,7 +2016,7 @@ export function MessagesPage() {
           <div className="tc-card w-full max-w-sm p-5 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-base">Chat Wallpaper & Theme</h3>
-              <button onClick={() => setThemeOpen(false)}>
+              <button type="button" onClick={() => setThemeOpen(false)}>
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1820,10 +2024,8 @@ export function MessagesPage() {
               {CHAT_THEMES.map((th) => (
                 <button
                   key={th.id}
-                  onClick={() => {
-                    applyChatTheme(th.id, '');
-                    setThemeOpen(false);
-                  }}
+                  type="button"
+                  onClick={() => selectThemeOrPromptScope(th.id, '')}
                   className="h-14 rounded-xl border border-[var(--tc-border)] hover:border-[var(--tc-accent)] flex items-end p-2 text-[11px] font-bold text-white"
                   style={th.id === 'default' ? { background: 'var(--tc-surface-muted)' } : th.style}
                 >
@@ -1841,6 +2043,408 @@ export function MessagesPage() {
           </div>
         </div>
       )}
+
+      {/* Group Wallpaper Scope Prompt */}
+      {pendingThemeChoice && activeConv?.isGroup && (
+        <div
+          className="fixed inset-0 z-[98] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPendingThemeChoice(null)}
+        >
+          <div
+            className="tc-card w-full max-w-sm p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="font-display font-extrabold text-base">Who should see this wallpaper change?</h3>
+            <p className="text-xs text-[var(--tc-muted)]">
+              Apply this wallpaper only to your view or share it across the entire group.
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const choice = pendingThemeChoice;
+                  setPendingThemeChoice(null);
+                  void applyChatTheme(choice.theme, choice.imageUrl, 'me');
+                }}
+                className="w-full text-left rounded-2xl border border-[var(--tc-border)] bg-[var(--tc-surface-muted)] p-3.5 hover:border-[var(--tc-accent)] transition"
+              >
+                <div className="text-xs font-extrabold">Only me</div>
+                <div className="text-[11px] text-[var(--tc-muted)] mt-0.5">Other members keep their current wallpaper.</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const choice = pendingThemeChoice;
+                  setPendingThemeChoice(null);
+                  void applyChatTheme(choice.theme, choice.imageUrl, 'everyone');
+                }}
+                className="w-full text-left rounded-2xl border border-[var(--tc-accent)]/45 bg-[var(--tc-accent-soft)] p-3.5 hover:brightness-105 transition"
+              >
+                <div className="text-xs font-extrabold text-[var(--tc-accent)]">Everyone in this group</div>
+                <div className="text-[11px] text-zinc-300 mt-0.5">Updates the wallpaper for all {activeConv.memberIds.length} members in real time.</div>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPendingThemeChoice(null)}
+              className="w-full py-2 text-xs font-bold text-[var(--tc-muted)]"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unclipped Message Action Menu — fixed popover on desktop, bottom sheet on mobile */}
+      {msgMenuState && (
+        <div
+          className="fixed inset-0 z-[110] bg-black/45 md:bg-transparent flex items-end md:block"
+          onClick={() => setMsgMenuState(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full md:w-[210px] md:fixed rounded-t-3xl md:rounded-2xl bg-[var(--tc-surface)] border border-[var(--tc-border)] shadow-2xl p-2 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:pb-2 text-xs font-semibold space-y-1"
+            style={
+              typeof window !== 'undefined' && window.innerWidth >= 768
+                ? { top: msgMenuState.top, left: msgMenuState.left }
+                : undefined
+            }
+          >
+            {/* Quick Emoji Reaction Row */}
+            <div className="flex items-center justify-between gap-1 px-2 py-1.5 border-b border-[var(--tc-border)]">
+              {['❤️', '😂', '👍', '🔥', '😮', '😢'].map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => {
+                    const id = msgMenuState.msg.id;
+                    setMsgMenuState(null);
+                    void handleReactMessage(id, em);
+                  }}
+                  className="w-8 h-8 rounded-full hover:bg-[var(--tc-surface-muted)] flex items-center justify-center text-base transition active:scale-90"
+                  aria-label={`React with ${em}`}
+                >
+                  {em}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const m = msgMenuState.msg;
+                const mine = msgMenuState.mine;
+                setMsgMenuState(null);
+                setEditingMsg(null);
+                setReplyingTo({
+                  id: m.id,
+                  senderName: mine ? 'You' : m.senderName,
+                  text: m.text || (m.fileName ? m.fileName : `[${m.type || 'attachment'}]`),
+                  type: m.type,
+                });
+                composerInputRef.current?.focus();
+              }}
+              className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-[var(--tc-surface-muted)] text-left"
+            >
+              <Reply className="w-4 h-4 text-[var(--tc-accent)]" /> Reply
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const m = msgMenuState.msg;
+                setMsgMenuState(null);
+                setForwardingMsg(m);
+              }}
+              className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-[var(--tc-surface-muted)] text-left"
+            >
+              <Forward className="w-4 h-4 text-[var(--tc-accent)]" /> Forward
+            </button>
+            {msgMenuState.msg.text && (
+              <button
+                type="button"
+                onClick={() => {
+                  const t = msgMenuState.msg.text || '';
+                  setMsgMenuState(null);
+                  navigator.clipboard?.writeText(t).then(
+                    () => showToast('Message copied!', 'success'),
+                    () => showToast('Could not copy text.', 'error')
+                  );
+                }}
+                className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-[var(--tc-surface-muted)] text-left"
+              >
+                <Copy className="w-4 h-4 text-[var(--tc-muted)]" /> Copy text
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const id = msgMenuState.msg.id;
+                setMsgMenuState(null);
+                void toggleSaveMsg(id);
+              }}
+              className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-[var(--tc-surface-muted)] text-left"
+            >
+              <Bookmark
+                className={`w-4 h-4 ${
+                  (msgMenuState.msg.savedBy || []).includes(user?.uid || '')
+                    ? 'fill-[var(--tc-accent)] text-[var(--tc-accent)]'
+                    : 'text-[var(--tc-muted)]'
+                }`}
+              />
+              {(msgMenuState.msg.savedBy || []).includes(user?.uid || '') ? 'Unsave' : 'Save'}
+            </button>
+            {msgMenuState.mine && (!msgMenuState.msg.type || msgMenuState.msg.type === 'text') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const m = msgMenuState.msg;
+                  setMsgMenuState(null);
+                  setReplyingTo(null);
+                  setEditingMsg(m);
+                  setText(m.text || '');
+                  composerInputRef.current?.focus();
+                }}
+                className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-[var(--tc-surface-muted)] text-left"
+              >
+                <Pencil className="w-4 h-4 text-[var(--tc-accent)]" /> Edit
+              </button>
+            )}
+            {msgMenuState.mine && (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = msgMenuState.msg.id;
+                  setMsgMenuState(null);
+                  setDeleteTarget(id);
+                }}
+                className="w-full px-3 py-2.5 md:py-2 rounded-xl flex items-center gap-2.5 hover:bg-red-500/15 text-red-400 text-left"
+              >
+                <Trash2 className="w-4 h-4" /> Delete
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Group Details Modal */}
+      {groupDetailsOpen && activeConv?.isGroup && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setGroupDetailsOpen(false)}
+        >
+          <div
+            className="tc-card w-full max-w-md max-h-[88dvh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-extrabold text-base">Group Details</h3>
+              <button type="button" onClick={() => setGroupDetailsOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Group Photo */}
+            <div className="flex flex-col items-center gap-2.5">
+              <div className="relative">
+                {activeConv.avatarUrl ? (
+                  <img
+                    src={safeUrl(activeConv.avatarUrl)}
+                    alt={activeConv.title}
+                    className="w-20 h-20 rounded-full object-cover border-2 border-[var(--tc-accent)]"
+                  />
+                ) : (
+                  <div className="w-20 h-20 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] flex items-center justify-center border-2 border-[var(--tc-accent)]/40">
+                    <Users className="w-8 h-8" />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={groupSaving}
+                  onClick={() => groupPhotoInputRef.current?.click()}
+                  className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] flex items-center justify-center shadow-lg"
+                  title="Change group photo"
+                >
+                  <Camera className="w-4 h-4" />
+                </button>
+                <input
+                  ref={groupPhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadGroupPhoto(f);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+              <div className="text-[11px] text-[var(--tc-muted)]">
+                {activeConv.memberIds.length} member{activeConv.memberIds.length === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            {/* Rename Group (Any member can update!) */}
+            <form onSubmit={handleRenameGroup} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={groupEditTitle}
+                onChange={(e) => setGroupEditTitle(e.target.value)}
+                placeholder="Group name..."
+                maxLength={80}
+                className="tc-input flex-1 px-3 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={groupSaving || !groupEditTitle.trim()}
+                className="tc-btn-primary px-4 py-2 text-xs font-bold disabled:opacity-50"
+              >
+                Save
+              </button>
+            </form>
+
+            {/* Members + Add Members */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--tc-muted)]">
+                  Members
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGroupAddOpen((v) => !v)}
+                  className="text-[11px] font-bold text-[var(--tc-accent)] flex items-center gap-1"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> Add members
+                </button>
+              </div>
+
+              {groupAddOpen && (
+                <div className="rounded-2xl border border-[var(--tc-border)] bg-[var(--tc-surface-muted)] p-3 space-y-2">
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {members
+                      .filter((m) => !activeConv.memberIds.includes(m.uid))
+                      .map((m) => {
+                        const checked = groupAddSelected.includes(m.uid);
+                        return (
+                          <label
+                            key={m.uid}
+                            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[var(--tc-surface)] cursor-pointer text-xs"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setGroupAddSelected((prev) =>
+                                  checked ? prev.filter((id) => id !== m.uid) : [...prev, m.uid]
+                                )
+                              }
+                              className="accent-[var(--tc-accent)]"
+                            />
+                            <Avatar name={m.displayName} photoUrl={m.photoUrl} size={24} />
+                            <span className="truncate font-semibold">{m.displayName}</span>
+                          </label>
+                        );
+                      })}
+                    {members.filter((m) => !activeConv.memberIds.includes(m.uid)).length === 0 && (
+                      <p className="text-[11px] text-[var(--tc-muted)] text-center py-2">
+                        Everyone is already in this group.
+                      </p>
+                    )}
+                  </div>
+                  {groupAddSelected.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={groupSaving}
+                      onClick={handleAddGroupMembers}
+                      className="tc-btn-primary w-full py-2 text-xs font-bold"
+                    >
+                      Add {groupAddSelected.length} selected
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-1 max-h-48 overflow-y-auto">
+                {(activeConv.memberProfiles || []).map((mp) => {
+                  const isCreator = mp.uid === activeConv.creatorId;
+                  const isGroupAdmin = (activeConv.adminIds || []).includes(mp.uid);
+                  return (
+                    <button
+                      key={mp.uid}
+                      type="button"
+                      onClick={() => {
+                        setGroupDetailsOpen(false);
+                        openUserProfile(mp.uid);
+                      }}
+                      className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-[var(--tc-surface-muted)] text-left text-xs"
+                    >
+                      <Avatar name={mp.displayName} photoUrl={mp.photoUrl} size={32} />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{mp.displayName}</div>
+                        <div className="text-[11px] text-[var(--tc-muted)] truncate">@{mp.username}</div>
+                      </div>
+                      {(isCreator || isGroupAdmin) && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[var(--tc-accent-soft)] text-[var(--tc-accent)]">
+                          {isCreator ? 'Creator' : 'Admin'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Wallpaper / Leave / Delete Actions */}
+            <div className="space-y-2 pt-2 border-t border-[var(--tc-border)]">
+              <button
+                type="button"
+                onClick={() => {
+                  setGroupDetailsOpen(false);
+                  setThemeOpen(true);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--tc-surface-muted)] hover:bg-[var(--tc-accent-soft)] text-xs font-bold"
+              >
+                <Palette className="w-4 h-4 text-[var(--tc-accent)]" /> Change group wallpaper
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupLeaveConfirm(true)}
+                className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 text-xs font-bold"
+              >
+                <LogOut className="w-4 h-4" /> Leave group
+              </button>
+              {(activeConv.creatorId === user?.uid ||
+                (activeConv.adminIds || []).includes(user?.uid || '') ||
+                user?.role === 'super_admin' ||
+                user?.role === 'admin') && (
+                <button
+                  type="button"
+                  onClick={() => setGroupDeleteConfirm(true)}
+                  className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl border border-red-500/35 bg-red-500/10 text-red-400 text-xs font-bold"
+                >
+                  <Trash2 className="w-4 h-4" /> Delete group for everyone
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmModal
+        open={groupLeaveConfirm}
+        title="Leave this group?"
+        description="You will stop receiving messages from this group unless another member adds you back."
+        confirmLabel="Leave group"
+        onConfirm={handleLeaveGroup}
+        onCancel={() => setGroupLeaveConfirm(false)}
+      />
+
+      <ConfirmModal
+        open={groupDeleteConfirm}
+        title="Delete group for everyone?"
+        description="This permanently deletes this group and all its messages for every member. This action cannot be undone."
+        confirmLabel="Delete group"
+        onConfirm={handleDeleteGroup}
+        onCancel={() => setGroupDeleteConfirm(false)}
+      />
 
       {/* One-time Remembered Microphone Permission Prompt */}
       {micPromptOpen && (

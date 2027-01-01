@@ -29,8 +29,8 @@ export interface SignupPayload {
   birthDate: string;
   password: string;
   confirmPassword: string;
-  securityQuestion: string;
-  securityAnswer: string;
+  securityQuestion?: string;
+  securityAnswer?: string;
   gender?: string;
   broadLocation?: string;
   bio?: string;
@@ -111,7 +111,9 @@ interface AppContextValue {
     opts?: { rememberMe?: boolean; requirePasswordNextTime?: boolean }
   ) => Promise<OtpChallengeInfo | void>;
   verifyOtpCode: (challengeId: string, code: string) => Promise<void>;
-  signOut: () => Promise<void>;
+  signOut: (mode?: 'remember' | 'require-password') => Promise<void>;
+  savedLogin: SavedDeviceAccount | null;
+  resumeSavedLogin: () => Promise<void>;
   lockApp: () => Promise<void>;
   unlockApp: (password: string) => Promise<void>;
   shareAppModalOpen: boolean;
@@ -230,6 +232,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [pauseAllMedia]);
+  const [savedLogin, setSavedLogin] = useState<SavedDeviceAccount | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<SavedDeviceAccount[]>(() => {
     try {
       const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
@@ -358,15 +361,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     try {
-      const data = await apiFetch<{ user: UserProfile | null; token?: string; locked?: boolean; session?: SessionItem | null }>(
-        '/api/auth/me'
-      );
+      const data = await apiFetch<{
+        user: UserProfile | null;
+        token?: string;
+        locked?: boolean;
+        savedLogin?: SavedDeviceAccount | null;
+        session?: SessionItem | null;
+      }>('/api/auth/me');
       if (data.token) setAuthToken(data.token);
       setCurrentSession(data.session || null);
+      setSavedLogin(data.savedLogin || null);
       setIsLocked(Boolean(data.locked && data.user));
       setUser(data.user || null);
     } catch {
       setUser(null);
+      setSavedLogin(null);
       setCurrentSession(null);
       setIsLocked(false);
     }
@@ -415,6 +424,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }) => {
     setAuthToken(data.token);
     setUser(data.user);
+    setSavedLogin(null);
     setCurrentSession(data.session || null);
     setIsLocked(false);
     rememberAccount(data.user);
@@ -505,10 +515,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     showToast('Welcome back — session unlocked.', 'success');
   };
 
-  const signOut = async () => {
-    if (user) rememberAccount(user);
+  const resumeSavedLogin = async () => {
+    const res = await apiFetch<{
+      token: string;
+      user: UserProfile;
+      session?: SessionItem | null;
+    }>('/api/auth/resume-saved', { method: 'POST' });
+    completeSignedInSession(res);
+  };
+
+  const signOut = async (mode: 'remember' | 'require-password' = 'require-password') => {
+    const keepTrustedDevice = mode === 'remember';
+    const currentUser = user;
+    if (currentUser) rememberAccount(currentUser);
     try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
+      await apiFetch('/api/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify({ keepTrustedDevice }),
+      });
     } catch {
       // ignore
     }
@@ -516,12 +540,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setCurrentSession(null);
     setIsLocked(false);
+    if (keepTrustedDevice && currentUser) {
+      setSavedLogin({
+        uid: currentUser.uid,
+        username: currentUser.username,
+        displayName: currentUser.displayName,
+        photoUrl: currentUser.photoUrl || '',
+      });
+    } else {
+      setSavedLogin(null);
+    }
     setActiveSection('home');
     setActiveProfileUid(null);
     setActiveConversationId(null);
     setUnreadNotifications(0);
     setUnreadMessages(0);
-    showToast('Signed out of teenConn. Account saved for quick login.', 'info');
+    showToast(
+      keepTrustedDevice
+        ? 'Signed out. Your saved login is ready for quick return on this device.'
+        : 'Signed out. Your password will be required next time.',
+      'info'
+    );
   };
 
   const openDirectMessage = async (target: { uid: string; displayName: string }) => {
@@ -659,6 +698,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         logIn,
         verifyOtpCode,
         signOut,
+        savedLogin,
+        resumeSavedLogin,
         lockApp,
         unlockApp,
         shareAppModalOpen,

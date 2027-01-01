@@ -33,6 +33,7 @@ interface RealtimeContextValue {
   sendTyping: (conversationId: string, isTyping: boolean) => void;
   startCall: (mode: 'voice' | 'video', targetName: string, photoUrl?: string, targetId?: string) => Promise<void>;
   isInCall: boolean;
+  sendSignal: (payload: Record<string, any>) => void;
 }
 
 const RealtimeContext = createContext<RealtimeContextValue | null>(null);
@@ -275,6 +276,22 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
             }
           } else if (msg.type === 'chat:read' && msg.conversationId && msg.readerId) {
             window.dispatchEvent(new CustomEvent('tc-chat-read', { detail: msg }));
+          } else if (msg.type === 'group:updated') {
+            window.dispatchEvent(new CustomEvent('tc-group-updated', { detail: msg }));
+          } else if (msg.type === 'chat:reaction') {
+            window.dispatchEvent(new CustomEvent('tc-chat-reaction', { detail: msg }));
+          } else if (msg.type === 'live:signal') {
+            window.dispatchEvent(new CustomEvent('tc-live-signal', { detail: msg }));
+          } else if (msg.type === 'live:state') {
+            window.dispatchEvent(new CustomEvent('tc-live-state', { detail: msg }));
+          } else if (msg.type === 'live:invite') {
+            window.dispatchEvent(new CustomEvent('tc-live-invite', { detail: msg }));
+            showToast(`${msg.fromName || 'A creator'} invited you to join their Live!`, 'info');
+          } else if (msg.type === 'live:started') {
+            window.dispatchEvent(new CustomEvent('tc-live-started', { detail: msg }));
+            showToast(`${msg.session?.hostName || 'Someone'} just went Live!`, 'info');
+          } else if (msg.type === 'live:ended') {
+            window.dispatchEvent(new CustomEvent('tc-live-ended', { detail: msg }));
           } else if (msg.type === 'call:offer' && msg.fromUserId && msg.offer) {
             if (callStateRef.current) {
               sendSignal({ type: 'call:reject', toUserId: msg.fromUserId, reason: 'busy' });
@@ -294,7 +311,9 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
               await pcRef.current.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
             }
             pendingIceRef.current = [];
-            setCallState((prev) => (prev ? { ...prev, status: 'connected' } : prev));
+            setCallState((prev) =>
+              prev && prev.status !== 'connected' ? { ...prev, status: 'ringing' } : prev
+            );
           } else if (msg.type === 'call:ice' && msg.candidate) {
             const pc = pcRef.current;
             if (pc && pc.remoteDescription) {
@@ -365,17 +384,21 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const el = callVideoRef.current;
     if (!el || !localStream || callState?.mode !== 'video') return;
-    el.srcObject = localStream;
+    if (el.srcObject !== localStream) el.srcObject = localStream;
     el.play().catch(() => {});
-  }, [localStream, callState?.mode]);
+  }, [localStream, remoteStream, callState?.mode]);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStream && callState?.mode === 'video') {
-      remoteVideoRef.current.srcObject = remoteStream;
+      if (remoteVideoRef.current.srcObject !== remoteStream) {
+        remoteVideoRef.current.srcObject = remoteStream;
+      }
       remoteVideoRef.current.play().catch(() => {});
     }
     if (remoteAudioRef.current && remoteStream) {
-      remoteAudioRef.current.srcObject = remoteStream;
+      if (remoteAudioRef.current.srcObject !== remoteStream) {
+        remoteAudioRef.current.srcObject = remoteStream;
+      }
       remoteAudioRef.current.play().catch(() => {});
     }
   }, [remoteStream, callState?.mode]);
@@ -448,13 +471,27 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     return { stream, gotVideo: false };
   };
 
+  const iceServersRef = useRef<RTCIceServer[]>([
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ]);
+
+  const loadRtcConfig = useCallback(async () => {
+    try {
+      const cfg = await apiFetch<{ iceServers: RTCIceServer[] }>('/api/rtc-config');
+      if (Array.isArray(cfg?.iceServers) && cfg.iceServers.length > 0) {
+        iceServersRef.current = cfg.iceServers;
+      }
+    } catch {
+      // Keep default STUN servers
+    }
+  }, []);
+
   const createPeerConnection = (targetUserId: string) => {
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-      ],
+      iceServers: iceServersRef.current,
     });
+    const remoteAgg = new MediaStream();
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
         sendSignal({
@@ -465,14 +502,30 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       }
     };
     pc.ontrack = (ev) => {
-      const [stream] = ev.streams;
-      if (stream) setRemoteStream(stream);
+      if (ev.streams && ev.streams[0]) {
+        setRemoteStream(ev.streams[0]);
+      } else if (ev.track) {
+        remoteAgg.addTrack(ev.track);
+        setRemoteStream(new MediaStream(remoteAgg.getTracks()));
+      }
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
+        callWasConnectedRef.current = true;
         setCallState((prev) => (prev ? { ...prev, status: 'connected', error: undefined } : prev));
-      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-        setCallState((prev) => (prev ? { ...prev, error: 'Connection interrupted.' } : prev));
+      } else if (pc.connectionState === 'connecting') {
+        setCallState((prev) => (prev ? { ...prev, status: 'ringing' } : prev));
+      } else if (pc.connectionState === 'failed') {
+        setCallState((prev) =>
+          prev
+            ? {
+                ...prev,
+                error: 'Peer connection failed. On mobile/restricted networks, a TURN relay server may be required.',
+              }
+            : prev
+        );
+      } else if (pc.connectionState === 'disconnected') {
+        setCallState((prev) => (prev ? { ...prev, error: 'Connection interrupted — trying to recover...' } : prev));
       }
     };
     pcRef.current = pc;
@@ -492,6 +545,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         logCallEvent(targetId, mode, 'started', 0);
       }
       try {
+        await loadRtcConfig();
         const { stream, gotVideo, warning } = await acquireCallMedia(mode, callFacing);
         callStreamRef.current = stream;
         setLocalStream(stream);
@@ -536,15 +590,16 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     setIncomingCall(null);
     stopRingtone();
     isCallerRef.current = false;
-    callWasConnectedRef.current = true;
+    callWasConnectedRef.current = false;
     setCallState({
       mode: call.mode,
       targetId: call.fromUserId,
       targetName: call.fromName,
       photoUrl: call.fromPhotoUrl,
-      status: 'connected',
+      status: 'ringing',
     });
     try {
+      await loadRtcConfig();
       const { stream, gotVideo, warning } = await acquireCallMedia(call.mode, callFacing);
       callStreamRef.current = stream;
       setLocalStream(stream);
@@ -634,6 +689,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         sendTyping,
         startCall,
         isInCall: Boolean(callState || incomingCall),
+        sendSignal,
       }}
     >
       {children}
@@ -684,7 +740,9 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
             <div className="text-xs uppercase tracking-widest text-[var(--tc-accent)] font-bold">
               {callState.mode === 'video' ? 'Video Call' : 'Voice Call'} ·{' '}
               {callState.status === 'connected'
-                ? 'Live'
+                ? 'Connected'
+                : callState.status === 'ringing'
+                ? 'Connecting...'
                 : callState.status === 'offline'
                 ? 'User offline'
                 : 'Calling...'}
@@ -699,39 +757,41 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
           </div>
 
           {callState.mode === 'video' ? (
-            <div className="relative w-full max-w-lg h-[55vh] max-h-[440px] rounded-3xl overflow-hidden bg-zinc-900 border border-[var(--tc-accent)]/40 flex items-center justify-center">
-              {remoteStream ? (
-                <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-cover" />
-              ) : (
-                <video
-                  ref={callVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`w-full h-full object-cover ${callFacing === 'user' ? '-scale-x-100' : ''} ${
-                    callCamOff ? 'opacity-10' : ''
-                  }`}
-                />
-              )}
-              {remoteStream && (
-                <video
-                  ref={callVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`absolute bottom-3 right-3 w-28 h-36 rounded-2xl object-cover border-2 border-[var(--tc-accent)] shadow-xl ${
-                    callFacing === 'user' ? '-scale-x-100' : ''
-                  } ${callCamOff ? 'opacity-10' : ''}`}
-                />
-              )}
-              {callCamOff && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-300 text-xs font-bold">
+            <div className="relative w-full max-w-lg h-[55dvh] max-h-[460px] rounded-3xl overflow-hidden bg-zinc-900 border border-[var(--tc-accent)]/40 flex items-center justify-center">
+              {/* Remote stream stays mounted stably */}
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                className={`w-full h-full object-cover transition-opacity ${remoteStream ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+              />
+              {/* Single stable local video ref — CSS toggles between full-screen & PiP so srcObject is NEVER lost! */}
+              <video
+                ref={callVideoRef}
+                autoPlay
+                muted
+                playsInline
+                className={`${
+                  remoteStream
+                    ? 'absolute bottom-3 right-3 w-24 h-32 sm:w-28 sm:h-36 rounded-2xl border-2 border-[var(--tc-accent)] shadow-xl z-10'
+                    : 'absolute inset-0 w-full h-full'
+                } object-cover ${callFacing === 'user' ? '-scale-x-100' : ''} ${
+                  callCamOff ? 'opacity-10' : 'opacity-100'
+                }`}
+              />
+              {callCamOff && !remoteStream && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-300 text-xs font-bold z-20">
                   <VideoOff className="w-8 h-8" /> Camera off
                 </div>
               )}
               {!localStream && !callState.error && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-300 text-xs font-bold">
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-300 text-xs font-bold z-20">
                   <Video className="w-8 h-8 animate-pulse text-[var(--tc-accent)]" /> Connecting camera...
+                </div>
+              )}
+              {localStream && !remoteStream && callState.status !== 'offline' && (
+                <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-black/65 border border-white/15 text-[11px] font-bold text-zinc-200 z-20">
+                  {callState.status === 'ringing' ? 'Connecting video stream...' : 'Waiting for answer...'}
                 </div>
               )}
             </div>

@@ -31,7 +31,6 @@ import { BrandLogo } from './BrandLogo';
 import { Avatar } from './Avatar';
 import { GlobalSearchModal } from './GlobalSearchModal';
 import { LanguageFooter } from './LanguageFooter';
-import { ConfirmModal } from './ConfirmModal';
 import { StoryViewer } from './StoryViewer';
 import { PWAStatusBanner } from './PWAStatusBanner';
 import { updateAppBadge } from '../lib/offlineQueue';
@@ -511,18 +510,64 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         />
       )}
 
-      {/* Sign Out Warning Confirmation */}
-      <ConfirmModal
-        open={confirmSignOut}
-        title="Sign out of teenConn?"
-        description="Are you sure you want to sign out of your account on this device?"
-        confirmLabel="Sign out"
-        onCancel={() => setConfirmSignOut(false)}
-        onConfirm={() => {
-          setConfirmSignOut(false);
-          signOut();
-        }}
-      />
+      {/* Sign Out Login Preference Dialog */}
+      {confirmSignOut && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setConfirmSignOut(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-[var(--tc-border)] bg-[var(--tc-surface)] p-5 shadow-2xl space-y-4 tc-enter-scale"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3 className="font-display text-base font-extrabold text-[var(--tc-ink)]">
+                How would you like to log in next time?
+              </h3>
+              <p className="text-xs text-[var(--tc-muted)] leading-relaxed">
+                Choose whether to keep a secure trusted session on this device or require your password next time you sign in.
+              </p>
+            </div>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSignOut(false);
+                  signOut('remember');
+                }}
+                className="w-full text-left rounded-2xl border border-[var(--tc-accent)]/45 bg-[var(--tc-accent-soft)] p-3.5 hover:brightness-105 transition"
+              >
+                <div className="text-xs font-extrabold text-[var(--tc-accent)]">Use my saved login</div>
+                <div className="text-[11px] text-zinc-300 mt-0.5">
+                  Return with one tap on this trusted device while your session remains valid.
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSignOut(false);
+                  signOut('require-password');
+                }}
+                className="w-full text-left rounded-2xl border border-red-500/35 bg-red-500/10 p-3.5 hover:bg-red-500/15 transition"
+              >
+                <div className="text-xs font-extrabold text-red-400">Require my password</div>
+                <div className="text-[11px] text-zinc-300 mt-0.5">
+                  End this session now and enter your username and password next time.
+                </div>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setConfirmSignOut(false)}
+              className="w-full py-2 rounded-full text-xs font-bold text-[var(--tc-muted)] hover:bg-[var(--tc-surface-muted)]"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Offline Mode, Sync Queue & Update Available Banner */}
       <PWAStatusBanner />
