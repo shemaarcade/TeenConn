@@ -280,6 +280,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-1.5">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => go('admin')}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-extrabold transition ${
+                  activeSection === 'admin'
+                    ? 'bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] border-[var(--tc-accent)]'
+                    : 'bg-[var(--tc-accent-soft)] text-[var(--tc-accent)] border-[var(--tc-accent)]/50 hover:bg-[var(--tc-accent)] hover:text-[var(--tc-accent-ink)]'
+                }`}
+                aria-label="Open Admin Centre"
+                title="Open Admin Centre"
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>Admin</span>
+              </button>
+            )}
             <button
               onClick={() => setSearchOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--tc-surface)] border border-[var(--tc-border)] hover:border-[var(--tc-accent)] text-xs text-[var(--tc-muted)] hover:text-[var(--tc-ink)]"

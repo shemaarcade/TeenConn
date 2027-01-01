@@ -49,6 +49,7 @@ import {
   normalizeSecurityAnswerInput,
 } from './src/lib/securityQuestions.js';
 import { createSafeProjectZip } from './server/zipExport.js';
+import { seedCommunityData } from './server/seedCommunity.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -6370,6 +6371,24 @@ async function start() {
       settings: { ...DEFAULT_SETTINGS, ...(storageInit.initialState.settings || {}) },
     };
     migrateDB();
+  }
+
+  // Idempotently seed 20 realistic community accounts with posts, reels, and active stories (never overwrites existing users or roles)
+  try {
+    const seeded = seedCommunityData(db, hashPassword, hashSecretValue);
+    if (
+      seeded.accountsAdded > 0 ||
+      seeded.postsAdded > 0 ||
+      seeded.reelsAdded > 0 ||
+      seeded.storiesAdded > 0 ||
+      seeded.followsAdded > 0
+    ) {
+      saveDB();
+      await flushStorage().catch(() => {});
+      logEvent('info', 'community_seed_complete', seeded);
+    }
+  } catch (seedErr) {
+    logEvent('warn', 'community_seed_skipped', { reason: (seedErr as Error)?.message });
   }
 
   // Always return JSON 404 for unknown API routes (never fall through to SPA index.html)
