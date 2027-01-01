@@ -33,6 +33,8 @@ import {
   initStorage,
   schedulePostgresPersist,
   flushStorage,
+  markAccountRoleUpdated,
+  readAccountRoleFromPostgres,
   closeStorage,
   pingStorage,
   getStorageStatus,
@@ -884,9 +886,14 @@ function isAdminUser(u: StoredAccount): boolean {
   return ['super_admin', 'admin', 'moderator', 'support'].includes(u.role);
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
+async function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const ctx = getSessionContext(req);
-  if (!ctx || !isAdminUser(ctx.user)) {
+  if (!ctx) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  await syncAccountRoleFromPg(ctx.user);
+  if (!isAdminUser(ctx.user)) {
     res.status(403).json({ error: 'Administrator access required.' });
     return;
   }
@@ -1161,8 +1168,8 @@ const signupSchema = z
     birthDate: z.string().min(8).max(20),
     password: z.string().min(6).max(128),
     confirmPassword: z.string().min(6).max(128),
-    securityQuestion: z.string().trim().max(200).optional(),
-    securityAnswer: z.string().trim().max(120).optional(),
+    securityQuestion: z.string().trim().min(5).max(200),
+    securityAnswer: z.string().trim().min(2).max(120),
     gender: z.string().max(30).optional(),
     bio: z.string().max(300).optional(),
     broadLocation: z.string().max(60).optional(),
@@ -1375,13 +1382,13 @@ app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
     return;
   }
 
-  const rawSecQ = (parsed.data.securityQuestion || '').trim();
-  const normalizedAnswer = rawSecQ ? normalizeSecurityAnswerInput(parsed.data.securityAnswer || '') : '';
-  if (rawSecQ && !SECURITY_QUESTION_SET.has(rawSecQ)) {
+  const rawSecQ = parsed.data.securityQuestion.trim();
+  const normalizedAnswer = normalizeSecurityAnswerInput(parsed.data.securityAnswer);
+  if (!SECURITY_QUESTION_SET.has(rawSecQ)) {
     res.status(400).json({ error: 'Please choose one of the provided security questions.', field: 'securityQuestion' });
     return;
   }
-  if (rawSecQ && normalizedAnswer.length < 2) {
+  if (normalizedAnswer.length < 2) {
     res.status(400).json({ error: 'Please enter a security answer of at least 2 characters.', field: 'securityAnswer' });
     return;
   }
@@ -1500,7 +1507,18 @@ app.post('/api/auth/signup', authLimiter, (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/auth/login', authLimiter, (req: Request, res: Response) => {
+const VALID_ROLES = new Set(['super_admin', 'admin', 'moderator', 'support', 'member']);
+
+async function syncAccountRoleFromPg(account: StoredAccount): Promise<void> {
+  const dbRole = await readAccountRoleFromPostgres(account.uid);
+  if (dbRole && VALID_ROLES.has(dbRole) && dbRole !== account.role) {
+    account.role = dbRole as StoredAccount['role'];
+    account.updatedAt = new Date().toISOString();
+    logEvent('info', 'account_role_synced_from_postgres', { uid: account.uid, role: dbRole });
+  }
+}
+
+app.post('/api/auth/login', authLimiter, async (req: Request, res: Response) => {
   try {
     const identifier = String(req.body?.identifier || '').trim();
     const password = String(req.body?.password || '');
@@ -1546,6 +1564,7 @@ app.post('/api/auth/login', authLimiter, (req: Request, res: Response) => {
       return;
     }
 
+    await syncAccountRoleFromPg(account);
     if (account.deactivated) account.deactivated = false;
     account.lastActiveAt = new Date().toISOString();
     account.updatedAt = account.lastActiveAt;
@@ -1641,26 +1660,16 @@ app.post('/api/auth/resume-saved', authLimiter, (req: Request, res: Response) =>
   });
 });
 
-// Step 1 of Verified-Email Password Recovery (Resend / SMTP — NEVER asks unregistered security questions)
-app.post('/api/auth/forgot-password', recoveryLimiter, async (req: Request, res: Response) => {
+// Step 1 of Self-Service Password Recovery (Security Question — NO email or admin required)
+app.post('/api/auth/forgot-password', recoveryLimiter, (req: Request, res: Response) => {
   pruneRecoveryState();
-  const rawEmail = String(req.body?.email || req.body?.identifier || '').trim();
-  const normEmail = normalizeEmailInput(rawEmail);
-  if (!normEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail)) {
-    res.status(400).json({ error: 'Enter the verified email address associated with your account.' });
+  const rawIdentifier = String(req.body?.identifier || req.body?.email || '').trim();
+  if (!rawIdentifier || rawIdentifier.length < 3) {
+    res.status(400).json({ error: 'Enter your username, email, or phone number.' });
     return;
   }
 
-  if (!hasEmailProvider()) {
-    res.status(503).json({
-      error:
-        'Password reset email service is not configured on this server yet. Please set RESEND_API_KEY (and verified EMAIL_FROM) in server environment variables.',
-      code: 'EMAIL_NOT_CONFIGURED',
-    });
-    return;
-  }
-
-  const identifierKey = hashIdentifierForKey(normEmail);
+  const identifierKey = hashIdentifierForKey(rawIdentifier.toLowerCase());
   const ipKey = `ip:${hashIpForLog(req)}`;
   const lockoutWait = getActiveLockoutRemainingSec([identifierKey, ipKey]);
   if (lockoutWait > 0) {
@@ -1670,95 +1679,102 @@ app.post('/api/auth/forgot-password', recoveryLimiter, async (req: Request, res:
     return;
   }
 
-  const account = db.accounts.find(
-    (a) => a.email && normalizeEmailInput(a.email) === normEmail && a.status !== 'suspended'
-  );
+  const account = findAccountByIdentifier(rawIdentifier);
+  if (!account) {
+    pushSecurityEvent(req, 'password_recovery_attempt', {
+      maskedContact: rawIdentifier.includes('@') ? maskContact('email', rawIdentifier) : rawIdentifier.slice(0, 20),
+      summary: 'Security-question recovery requested for unmatched identifier',
+    });
+    saveDB();
+    res.status(404).json({
+      error: 'No account found matching that username, email, or phone number.',
+      code: 'ACCOUNT_NOT_FOUND',
+    });
+    return;
+  }
 
-  pushSecurityEvent(req, 'password_recovery_attempt', {
-    actorUid: account?.uid,
-    username: account?.username,
-    maskedContact: maskContact('email', normEmail),
-    summary: account
-      ? `Email password reset code requested for @${account.username}`
-      : 'Email password reset requested for unmatched email',
-  });
+  if (account.status === 'suspended') {
+    res.status(403).json({
+      error: 'This account is suspended. Contact a teenConn administrator.',
+      code: 'ACCOUNT_SUSPENDED',
+    });
+    return;
+  }
 
-  // Invalidate previous unconsumed reset sessions for this email
+  if (!account.securityQuestion || !account.securityAnswerHash) {
+    res.status(400).json({
+      error:
+        'No security question is saved on this older account yet. Request a one-time admin reset below, then add a security question in Settings.',
+      code: 'NO_SECURITY_QUESTION',
+    });
+    return;
+  }
+
+  // Invalidate previous unconsumed recovery sessions for this user
   for (const s of db.recoverySessions || []) {
-    if (s.identifierKey === identifierKey && !s.consumed) s.consumed = true;
+    if (s.uid === account.uid && !s.consumed) s.consumed = true;
   }
 
   const now = Date.now();
   const session = {
     id: `rec_${crypto.randomUUID()}`,
-    uid: account ? account.uid : undefined,
-    email: account ? normEmail : undefined,
+    uid: account.uid,
     identifierKey,
-    isDecoy: !account,
-    resetCodeHash: undefined as string | undefined,
+    isDecoy: false,
+    securityQuestion: account.securityQuestion,
     attempts: 0,
     maxAttempts: RECOVERY_MAX_FAILED_ATTEMPTS,
     verified: false,
     resetTokenHash: undefined as string | undefined,
-    expiresAt: now + 15 * 60_000,
+    expiresAt: now + RECOVERY_TTL_MS,
     consumed: false,
     createdAt: new Date(now).toISOString(),
   };
 
-  if (account) {
-    const code = generateOtpCode();
-    session.resetCodeHash = hashSecretValue(code);
-    const delivery = await deliverOtpCode({
-      channel: 'email',
-      destination: normEmail,
-      code,
-      purpose: 'reset',
-      appName: db.settings?.appName || 'teenConn',
-    });
-    if (!delivery.delivered) {
-      saveDB();
-      res.status(delivery.statusCode || 502).json({
-        error: delivery.error || 'Could not deliver the password reset email right now.',
-        code: delivery.provider === 'none' ? 'EMAIL_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
-      });
-      return;
-    }
-  } else {
-    // Perform dummy scrypt work to reduce timing difference for non-existent emails
-    hashSecretValue('000000');
-  }
-
   db.recoverySessions = db.recoverySessions || [];
   db.recoverySessions.push(session);
+  pushSecurityEvent(req, 'password_recovery_attempt', {
+    actorUid: account.uid,
+    username: account.username,
+    summary: `Security-question recovery started for @${account.username}`,
+  });
   saveDB();
 
   res.json({
     ok: true,
     recoveryRequired: true,
-    method: 'email',
+    method: 'security_question',
     recoveryId: session.id,
-    maskedEmail: maskContact('email', normEmail),
-    expiresInSec: 15 * 60,
-    message: 'If an account matches that email address, we sent a 6-digit password reset code. Check your inbox and spam folder.',
+    securityQuestion: account.securityQuestion,
+    expiresInSec: Math.floor(RECOVERY_TTL_MS / 1000),
   });
 });
 
-// Step 2 of Verified-Email Password Recovery: Verify 6-digit email code
-app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Response) => {
+// Retired email reset code endpoint — kept as 410 Gone
+app.post('/api/auth/verify-reset-code', (_req: Request, res: Response) => {
+  res.status(410).json({
+    error: 'Email reset codes are disabled. Use your security question to reset your password.',
+  });
+});
+
+// Step 2 of Self-Service Password Recovery: Verify saved security answer
+app.post('/api/auth/verify-security-answer', recoveryLimiter, (req: Request, res: Response) => {
   pruneRecoveryState();
   const recoveryId = String(req.body?.recoveryId || '').trim();
-  const code = String(req.body?.code || '').replace(/\s+/g, '').trim();
+  const rawAnswer = String(req.body?.answer || '').trim();
+  const normalizedAnswer = normalizeSecurityAnswerInput(rawAnswer);
 
-  if (!recoveryId || !/^\d{6}$/.test(code)) {
-    res.status(400).json({ error: 'Enter the 6-digit code sent to your email.' });
+  if (!recoveryId || normalizedAnswer.length < 2) {
+    res.status(400).json({ error: 'Enter your answer to the security question.' });
     return;
   }
 
   const session = (db.recoverySessions || []).find((s) => s.id === recoveryId);
   if (!session || session.consumed) {
-    res.status(400).json({ error: 'This reset session has expired or was already used. Request a new code.' });
+    res.status(400).json({ error: 'This recovery session has expired or was already used. Please start again.' });
     return;
   }
+
   const ipKey = `ip:${hashIpForLog(req)}`;
   const lockKeys = [ipKey, session.identifierKey];
   if (session.uid) lockKeys.push(`uid:${session.uid}`);
@@ -1775,22 +1791,21 @@ app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Res
   if (session.expiresAt < Date.now()) {
     session.consumed = true;
     saveDB();
-    res.status(400).json({ error: 'This reset code has expired. Please request a new one.' });
+    res.status(400).json({ error: 'This recovery session has expired. Please start again.' });
     return;
   }
   if (session.attempts >= session.maxAttempts) {
     session.consumed = true;
     saveDB();
-    res.status(429).json({ error: 'Too many incorrect codes. Please request a new reset code.' });
+    res.status(429).json({ error: 'Too many incorrect answers. Please start password recovery again.' });
     return;
   }
 
   const account = session.uid ? db.accounts.find((a) => a.uid === session.uid) : undefined;
-  const targetHash = !session.isDecoy && session.resetCodeHash ? session.resetCodeHash : DECOY_ANSWER_HASH;
+  const targetHash = account?.securityAnswerHash || DECOY_ANSWER_HASH;
   const matched =
-    verifySecretValue(code, targetHash) &&
-    !session.isDecoy &&
-    Boolean(account && account.status !== 'suspended');
+    Boolean(account && account.status !== 'suspended' && account.securityAnswerHash) &&
+    verifySecretValue(normalizedAnswer, targetHash);
 
   if (!matched) {
     session.attempts += 1;
@@ -1800,14 +1815,14 @@ app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Res
       actorUid: account?.uid,
       username: account?.username,
       summary: locked
-        ? `Reset locked after repeated wrong codes${account ? ` (@${account.username})` : ''}`
-        : `Invalid email reset code entered${account ? ` (@${account.username})` : ''}`,
+        ? `Recovery locked after repeated wrong security answers${account ? ` (@${account.username})` : ''}`
+        : `Incorrect security answer entered${account ? ` (@${account.username})` : ''}`,
     });
     saveDB();
     res.status(locked ? 429 : 401).json({
       error: locked
-        ? 'Too many incorrect codes. Password recovery is temporarily locked for 15 minutes.'
-        : 'That reset code is invalid. Please double-check your email and try again.',
+        ? 'Too many incorrect answers. Password recovery is temporarily locked for 15 minutes.'
+        : 'That answer did not match. Check spelling and try again.',
       remainingAttempts: Math.max(0, session.maxAttempts - session.attempts),
     });
     return;
@@ -1815,7 +1830,6 @@ app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Res
 
   const resetToken = crypto.randomBytes(32).toString('hex');
   session.verified = true;
-  session.resetCodeHash = undefined; // single-use code invalidated immediately
   session.resetTokenHash = hashSecretValue(resetToken);
   session.expiresAt = Date.now() + 10 * 60_000;
   saveDB();
@@ -1824,18 +1838,11 @@ app.post('/api/auth/verify-reset-code', recoveryLimiter, (req: Request, res: Res
     ok: true,
     recoveryId: session.id,
     resetToken,
-    message: 'Email code verified! Enter your new password twice to finish resetting.',
+    message: 'Security answer verified! Enter your new password twice to finish resetting.',
   });
 });
 
-// Retired security-question verification endpoint
-app.post('/api/auth/verify-security-answer', (_req: Request, res: Response) => {
-  res.status(410).json({
-    error: 'Security question recovery has been replaced with verified email reset codes. Request a new code by email.',
-  });
-});
-
-// Step 3 of Verified-Email Password Recovery: Set new password & revoke old sessions
+// Step 3 of Self-Service Password Recovery: Set new password & revoke old sessions
 app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Response) => {
   pruneRecoveryState();
   const recoveryId = String(req.body?.recoveryId || '').trim();
@@ -1890,9 +1897,8 @@ app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Respon
     if (c.uid === account.uid) c.consumed = true;
   }
 
-  // Update password & mark email verified since reset code proved inbox ownership
+  // Update password & revoke old sessions (do not flip emailVerified on security-question reset)
   account.passwordHash = hashPassword(newPassword);
-  account.emailVerified = true;
   account.tokenVersion = (account.tokenVersion || 0) + 1;
   account.updatedAt = new Date().toISOString();
   revokeAllUserSessions(account.uid);
@@ -1901,7 +1907,7 @@ app.post('/api/auth/reset-password', recoveryLimiter, (req: Request, res: Respon
   pushSecurityEvent(req, 'password_reset_completed', {
     actorUid: account.uid,
     username: account.username,
-    summary: `Password reset completed via verified email for @${account.username}`,
+    summary: `Password reset completed via security question for @${account.username}`,
   });
   saveDB();
 
@@ -1948,12 +1954,12 @@ app.post('/api/auth/security-question', requireAuth, authLimiter, (req: Request,
   res.json({ ok: true, user: sanitizeAccount(user, true) });
 });
 
-app.post('/api/auth/claim-admin', requireAuth, authLimiter, (req: Request, res: Response) => {
+app.post('/api/auth/claim-admin', requireAuth, authLimiter, async (req: Request, res: Response) => {
   const user = (req as any).user as StoredAccount;
   const configuredSecret = (process.env.ADMIN_BOOTSTRAP_SECRET || '').trim();
   if (!configuredSecret) {
     res.status(503).json({
-      error: 'Admin bootstrap is disabled. Set ADMIN_BOOTSTRAP_SECRET on the server to claim super_admin access.',
+      error: 'Admin bootstrap is disabled. Set ADMIN_BOOTSTRAP_SECRET in your server Environment Variables (e.g. Render → Environment) and redeploy.',
     });
     return;
   }
@@ -1966,8 +1972,10 @@ app.post('/api/auth/claim-admin', requireAuth, authLimiter, (req: Request, res: 
   user.role = 'super_admin';
   user.isVerified = true;
   user.updatedAt = new Date().toISOString();
+  markAccountRoleUpdated(user.uid);
   pushAudit(user, 'Claimed super_admin via ADMIN_BOOTSTRAP_SECRET', 'admin_role', user.uid, `@${user.username}`);
   saveDB();
+  await flushStorage().catch(() => {});
   logEvent('info', 'admin_role_claimed', { uid: user.uid });
   res.json({ ok: true, user: sanitizeAccount(user, true) });
 });
@@ -1977,13 +1985,14 @@ app.post('/api/auth/ws-ticket', requireAuth, (req: Request, res: Response) => {
   res.json({ ticket: issueWsTicket(user.uid), expiresInSec: 60 });
 });
 
-app.get('/api/auth/me', (req: Request, res: Response) => {
+app.get('/api/auth/me', async (req: Request, res: Response) => {
   const ctx = getSessionContext(req);
   if (!ctx) {
     res.json({ user: null, locked: false, session: null });
     return;
   }
   const { user, session } = ctx;
+  await syncAccountRoleFromPg(user);
   const cfg = getSessionConfig();
   const isLocked = Boolean(session?.locked);
   const ttlMs = session
@@ -5234,7 +5243,7 @@ app.patch('/api/admin/ads/:id', requireAdmin, (req, res) => {
   res.json({ ad });
 });
 
-app.patch('/api/admin/users/:uid', requireAdmin, (req, res) => {
+app.patch('/api/admin/users/:uid', requireAdmin, async (req, res) => {
   const admin = (req as any).user as StoredAccount;
   const target = db.accounts.find((a) => a.uid === req.params.uid);
   if (!target) return void res.status(404).json({ error: 'Not found.' });
@@ -5248,9 +5257,12 @@ app.patch('/api/admin/users/:uid', requireAdmin, (req, res) => {
   }
   if (admin.role === 'super_admin' && ['super_admin', 'admin', 'moderator', 'support', 'member'].includes(req.body?.role)) {
     target.role = req.body.role;
+    markAccountRoleUpdated(target.uid);
     pushAudit(admin, `Assigned role ${target.role}`, 'admin_role', target.uid, `@${target.username}`);
   }
+  target.updatedAt = new Date().toISOString();
   saveDB();
+  await flushStorage().catch(() => {});
   res.json({ user: sanitizeAccount(target) });
 });
 
@@ -5856,7 +5868,10 @@ async function searchWikimediaImages(query: string): Promise<Array<{ url: string
 
 app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
   if (!process.env.GEMINI_API_KEY) {
-    res.status(503).json({ error: 'Ask Vox is not configured yet. Please check your API key in Settings > Secrets.' });
+    res.status(503).json({
+      error:
+        'Ask Vox is not configured yet. Add GEMINI_API_KEY in your server Environment Variables (e.g. Render → Environment) and redeploy.',
+    });
     return;
   }
   const parsed = askVoxSchema.safeParse(req.body);
@@ -5880,6 +5895,7 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
 
   const contextLines = history.slice(-6).map((m) => `${m.role === 'user' ? 'User' : 'Ask Vox'}: ${m.text}`);
   const inputPrompt = [...(contextLines.length ? ['Previous conversation:', ...contextLines, ''] : []), `User: ${message}`].join('\n');
+  const systemInstruction = `${ASK_VOX_INSTRUCTION} ${modeHint}`;
 
   try {
     const withTimeout = <T,>(promise: Promise<T>, ms: number) =>
@@ -5890,18 +5906,66 @@ app.post('/api/ask-vox', aiLimiter, async (req: Request, res: Response) => {
         ),
       ]);
 
+    const runInteraction = async () => {
+      const shouldSearch =
+        /\b(today|latest|news|current|weather|score|price|who won|release date|2025|2026|2027|search|update)\b/i.test(
+          message
+        );
+      if (shouldSearch) {
+        try {
+          return await withTimeout(
+            ai.interactions.create({
+              model: 'gemini-helium',
+              input: inputPrompt,
+              system_instruction: systemInstruction,
+              tools: [{ type: 'google_search' }],
+              generation_config: { thinking_level: 'minimal' },
+              store: false,
+            }),
+            12_000
+          );
+        } catch (searchErr: unknown) {
+          const s = Number((searchErr as any)?.status || (searchErr as any)?.statusCode || 0);
+          const m = String((searchErr as any)?.message || '');
+          if (s === 401 || s === 403 || s === 429 || /api key|quota|rate limit/i.test(m)) {
+            throw searchErr;
+          }
+          console.warn('Ask Vox search call slow/failed, falling back to direct reply:', m || searchErr);
+        }
+      }
+      try {
+        return await withTimeout(
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          }),
+          14_000
+        );
+      } catch (directErr: unknown) {
+        const s = Number((directErr as any)?.status || (directErr as any)?.statusCode || 0);
+        const m = String((directErr as any)?.message || '');
+        if (s === 401 || s === 403 || s === 429 || /api key|quota|rate limit/i.test(m)) {
+          throw directErr;
+        }
+        console.warn('Ask Vox helium slow/failed, falling back to flash-lite:', m || directErr);
+        return await withTimeout(
+          ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            input: inputPrompt,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'minimal' },
+            store: false,
+          }),
+          12_000
+        );
+      }
+    };
+
     const [interaction, images] = await Promise.all([
-      withTimeout(
-        ai.interactions.create({
-          model: 'gemini-helium',
-          input: inputPrompt,
-          system_instruction: `${ASK_VOX_INSTRUCTION} ${modeHint}`,
-          tools: [{ type: 'google_search' }],
-          generation_config: { thinking_level: 'minimal' },
-          store: false,
-        }),
-        28_000
-      ),
+      runInteraction(),
       wantsImages ? searchWikimediaImages(message) : Promise.resolve([]),
     ]);
 

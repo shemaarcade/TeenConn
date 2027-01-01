@@ -29,8 +29,8 @@ export interface SignupPayload {
   birthDate: string;
   password: string;
   confirmPassword: string;
-  securityQuestion?: string;
-  securityAnswer?: string;
+  securityQuestion: string;
+  securityAnswer: string;
   gender?: string;
   broadLocation?: string;
   bio?: string;

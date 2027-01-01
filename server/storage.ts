@@ -41,6 +41,11 @@ let lastDbError: string | null = null;
 let flushInFlight: Promise<void> | null = null;
 let pendingSnapshot: Record<string, any> | null = null;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const explicitRoleWrites = new Set<string>();
+
+export function markAccountRoleUpdated(uid: string): void {
+  if (uid && typeof uid === 'string') explicitRoleWrites.add(uid);
+}
 
 function buildPgPoolConfig(databaseUrl: string): pg.PoolConfig {
   const isLocal =
@@ -200,17 +205,31 @@ async function writeFullSnapshotToPostgres(state: Record<string, any>): Promise<
       const usernameLower = String(acc.username || acc.uid).trim().toLowerCase();
       const emailLower = acc.email ? String(acc.email).trim().toLowerCase() : null;
       const phoneNorm = acc.phone ? String(acc.phone).trim() : null;
-      await client.query(
-        `INSERT INTO tc_accounts (uid, username_lower, email_lower, phone_norm, role, status, data, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, COALESCE($8::timestamptz, NOW()), NOW())
-         ON CONFLICT (uid) DO UPDATE SET
-           username_lower = EXCLUDED.username_lower,
-           email_lower = EXCLUDED.email_lower,
-           phone_norm = EXCLUDED.phone_norm,
-           role = EXCLUDED.role,
-           status = EXCLUDED.status,
-           data = EXCLUDED.data,
-           updated_at = NOW()`,
+      const shouldWriteRole = explicitRoleWrites.has(acc.uid);
+      const upsertRes = await client.query(
+        shouldWriteRole
+          ? `INSERT INTO tc_accounts (uid, username_lower, email_lower, phone_norm, role, status, data, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, COALESCE($8::timestamptz, NOW()), NOW())
+             ON CONFLICT (uid) DO UPDATE SET
+               username_lower = EXCLUDED.username_lower,
+               email_lower = EXCLUDED.email_lower,
+               phone_norm = EXCLUDED.phone_norm,
+               role = EXCLUDED.role,
+               status = EXCLUDED.status,
+               data = EXCLUDED.data,
+               updated_at = NOW()
+             RETURNING role`
+          : `INSERT INTO tc_accounts (uid, username_lower, email_lower, phone_norm, role, status, data, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, COALESCE($8::timestamptz, NOW()), NOW())
+             ON CONFLICT (uid) DO UPDATE SET
+               username_lower = EXCLUDED.username_lower,
+               email_lower = EXCLUDED.email_lower,
+               phone_norm = EXCLUDED.phone_norm,
+               role = tc_accounts.role,
+               status = EXCLUDED.status,
+               data = jsonb_set(EXCLUDED.data, '{role}', to_jsonb(tc_accounts.role)),
+               updated_at = NOW()
+             RETURNING role`,
         [
           acc.uid,
           usernameLower,
@@ -222,6 +241,11 @@ async function writeFullSnapshotToPostgres(state: Record<string, any>): Promise<
           acc.createdAt || null,
         ]
       );
+      if (shouldWriteRole) {
+        explicitRoleWrites.delete(acc.uid);
+      } else if (upsertRes.rows[0]?.role && upsertRes.rows[0].role !== acc.role) {
+        acc.role = String(upsertRes.rows[0].role);
+      }
     }
     if (seenUids.length > 0) {
       await client.query('DELETE FROM tc_accounts WHERE NOT (uid = ANY($1::text[]))', [seenUids]);
@@ -474,6 +498,21 @@ export async function flushStorage(): Promise<void> {
       }
     });
   await flushInFlight;
+}
+
+export function isStorageFlushPending(): boolean {
+  return Boolean(flushInFlight || flushTimer || pendingSnapshot);
+}
+
+export async function readAccountRoleFromPostgres(uid: string): Promise<string | null> {
+  if (dbMode !== 'postgres' || !pool || !uid) return null;
+  try {
+    const res = await pool.query('SELECT role FROM tc_accounts WHERE uid = $1 LIMIT 1', [uid]);
+    if (res.rows.length === 0) return null;
+    return String(res.rows[0].role || '').trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 export async function pingStorage(): Promise<boolean> {

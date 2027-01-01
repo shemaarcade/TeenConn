@@ -41,12 +41,26 @@ Set these in **Render → Your Service → Environment** (never commit secrets t
 | `GEMINI_API_KEY` | Free-tier Gemini API key from `aistudio.google.com` (for **Ask Vox**) |
 
 **Not required on the free setup:**
-- `RESEND_API_KEY` / `EMAIL_FROM` — Email verification and email password reset are disabled. Forgot Password submits a request to **Admin Centre**, where an admin can set a temporary password directly (`Reset Password`).
+- `RESEND_API_KEY` / `EMAIL_FROM` — Email verification and email reset codes are disabled. **Password recovery uses each user's Security Question** (self-service, no email or admin approval required).
 - `S3_*` — Optional; uploads automatically save to PostgreSQL `tc_media_files` on the free setup.
 - `TURN_*` — Optional; Video Calls & Live Rooms fall back to 3 free Google STUN servers.
 - `TWILIO_*` — Optional paid SMS service.
 
-### 5. Verify After Deploy
+### 5. Promote Your First Super Admin
+1. Register your own account in TeenConnect (using a security question you will remember).
+2. Either:
+   - **Option A — Neon SQL Editor (recommended)**: Run:
+     ```sql
+     UPDATE tc_accounts
+     SET role = 'super_admin',
+         data = jsonb_set(data, '{role}', '"super_admin"')
+     WHERE username_lower = LOWER('<your_username>');
+     ```
+     Then refresh TeenConnect or sign out and sign back in — TeenConnect reads the updated `role` from PostgreSQL automatically and will not overwrite it.
+   - **Option B — `ADMIN_BOOTSTRAP_SECRET`**: Set `ADMIN_BOOTSTRAP_SECRET` in Render Environment Variables, redeploy, and send `POST /api/auth/claim-admin` with `{ "secret": "<your-secret>" }` while signed in.
+3. Once you are `super_admin`, you can promote or demote any other user directly from **Admin Centre → Users → Details → Account Role**.
+
+### 6. Verify After Deploy
 Open `https://<your-render-url>/api/health` and confirm:
 - `"ok": true`
 - `"db": "postgres"`

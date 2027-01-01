@@ -13,8 +13,10 @@ import {
 import { useApp, type SavedDeviceAccount } from '../contexts/AppContext';
 import { apiFetch } from '../lib/api';
 import {
+  SECURITY_QUESTIONS,
   normalizeEmailInput,
   normalizePhoneInput,
+  normalizeSecurityAnswerInput,
 } from '../lib/securityQuestions';
 import { BrandLogo } from './BrandLogo';
 import { Avatar } from './Avatar';
@@ -39,10 +41,11 @@ export function WelcomeScreen() {
   const [rememberMe, setRememberMe] = useState(true);
   const [requirePasswordNextTime, setRequirePasswordNextTime] = useState(false);
 
-  // Verified-email recovery state
+  // Security-question self-service recovery state (no email or admin required)
   const [recoveryId, setRecoveryId] = useState('');
-  const [recoveryMaskedEmail, setRecoveryMaskedEmail] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryQuestion, setRecoveryQuestion] = useState('');
+  const [recoveryAnswer, setRecoveryAnswer] = useState('');
+  const [needsAdminFallback, setNeedsAdminFallback] = useState(false);
   const [resetToken, setResetToken] = useState('');
   const [newResetPassword, setNewResetPassword] = useState('');
   const [confirmResetPassword, setConfirmResetPassword] = useState('');
@@ -57,6 +60,8 @@ export function WelcomeScreen() {
   const [gender, setGender] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [securityQuestion, setSecurityQuestion] = useState<string>(SECURITY_QUESTIONS[0]);
+  const [securityAnswer, setSecurityAnswer] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   // Live duplicate checks for username / email / phone
@@ -143,8 +148,9 @@ export function WelcomeScreen() {
 
   const resetRecoveryState = () => {
     setRecoveryId('');
-    setRecoveryMaskedEmail('');
-    setRecoveryCode('');
+    setRecoveryQuestion('');
+    setRecoveryAnswer('');
+    setNeedsAdminFallback(false);
     setResetToken('');
     setNewResetPassword('');
     setConfirmResetPassword('');
@@ -207,6 +213,12 @@ export function WelcomeScreen() {
     if (password !== confirmPassword) {
       nextFieldErrors.confirmPassword = 'Passwords do not match.';
     }
+    if (!securityQuestion) {
+      nextFieldErrors.securityQuestion = 'Please select a security question.';
+    }
+    if (normalizeSecurityAnswerInput(securityAnswer).length < 2) {
+      nextFieldErrors.securityAnswer = 'Security answer must be at least 2 characters.';
+    }
     if (usernameAvail.status === 'taken') nextFieldErrors.username = 'This username is already taken.';
     if (emailAvail.status === 'taken') nextFieldErrors.email = 'This email address is already registered.';
     if (phoneAvail.status === 'taken') {
@@ -233,6 +245,8 @@ export function WelcomeScreen() {
         gender: gender || undefined,
         password,
         confirmPassword,
+        securityQuestion,
+        securityAnswer: securityAnswer.trim(),
       });
     } catch (err: any) {
       const msg = err?.message || 'Could not create your account.';
@@ -249,14 +263,51 @@ export function WelcomeScreen() {
     }
   };
 
-  // Recovery Step 1: Send 6-digit reset code to verified email via Resend
+  // Recovery Step 1: Look up account & load registered security question (no email or admin required)
   const handleRecoveryLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setInfo('');
+    setNeedsAdminFallback(false);
     const cleanId = identifier.trim();
     if (!cleanId || cleanId.length < 3) {
       setError('Enter your username, email, or phone number.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        recoveryId: string;
+        securityQuestion: string;
+        message?: string;
+      }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: cleanId }),
+      });
+      setRecoveryId(res.recoveryId);
+      setRecoveryQuestion(res.securityQuestion);
+      setRecoveryAnswer('');
+      setInfo('');
+      setMode('forgot-step2');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not start password recovery right now.';
+      setError(msg);
+      if (err?.code === 'NO_SECURITY_QUESTION' || /no security question/i.test(msg)) {
+        setNeedsAdminFallback(true);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Optional fallback only for legacy accounts that never set a security question
+  const handleRequestAdminReset = async () => {
+    setError('');
+    setInfo('');
+    const cleanId = identifier.trim();
+    if (!cleanId || cleanId.length < 3) {
+      setError('Enter your username, email, or phone number first.');
       return;
     }
     setBusy(true);
@@ -268,19 +319,19 @@ export function WelcomeScreen() {
       setInfo(res.message);
       setMode('forgot-done');
     } catch (err: any) {
-      setError(err?.message || 'Could not submit your reset request right now.');
+      setError(err?.message || 'Could not submit reset request.');
     } finally {
       setBusy(false);
     }
   };
 
-  // Recovery Step 2: Verify 6-digit email reset code
-  const handleVerifyResetCode = async (e: React.FormEvent) => {
+  // Recovery Step 2: Verify security question answer
+  const handleVerifySecurityAnswer = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const codeClean = recoveryCode.replace(/\s+/g, '').trim();
-    if (!/^\d{6}$/.test(codeClean)) {
-      setError('Enter the 6-digit code sent to your email.');
+    const cleanAns = normalizeSecurityAnswerInput(recoveryAnswer);
+    if (cleanAns.length < 2) {
+      setError('Enter your answer to the security question.');
       return;
     }
     setBusy(true);
@@ -290,11 +341,11 @@ export function WelcomeScreen() {
         recoveryId: string;
         resetToken: string;
         message: string;
-      }>('/api/auth/verify-reset-code', {
+      }>('/api/auth/verify-security-answer', {
         method: 'POST',
         body: JSON.stringify({
           recoveryId,
-          code: codeClean,
+          answer: recoveryAnswer.trim(),
         }),
       });
       setResetToken(res.resetToken);
@@ -303,7 +354,7 @@ export function WelcomeScreen() {
       setInfo(res.message);
       setMode('forgot-step3');
     } catch (err: any) {
-      setError(err?.message || 'That reset code is invalid.');
+      setError(err?.message || 'That security answer did not match.');
     } finally {
       setBusy(false);
     }
@@ -436,14 +487,14 @@ export function WelcomeScreen() {
                   : mode === 'signup'
                   ? `Create your ${settings.appName || 'teenConn'} account`
                   : mode === 'forgot-done'
-                  ? 'Reset request submitted'
+                  ? 'All set!'
                   : 'Recover your password'}
               </h2>
             </div>
 
             {isRecoveryMode && mode !== 'forgot-done' && (
               <div className="rounded-xl border border-[var(--tc-accent)]/30 bg-[var(--tc-accent-soft)] px-3 py-2 text-[11px] font-semibold text-zinc-200">
-                Email verification and email reset codes are disabled. Submit a request below so an admin can reset your password.
+                Reset your password directly using your security question — no email or admin approval required.
               </div>
             )}
 
@@ -648,16 +699,19 @@ export function WelcomeScreen() {
               </form>
             )}
 
-            {/* FORGOT PASSWORD — ADMIN-ASSISTED RESET (NO EMAIL REQUIRED) */}
+            {/* FORGOT PASSWORD — STEP 1: IDENTIFIER LOOKUP */}
             {mode === 'forgot-step1' && (
               <form onSubmit={handleRecoveryLookup} className="space-y-4 tc-enter-up">
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Enter your username, email, or phone number to send a password reset request to the TeenConnect admin team.
+                  Enter your username, email, or phone number to load your saved security question.
                 </p>
                 <input
                   type="text"
                   value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
+                  onChange={(e) => {
+                    setIdentifier(e.target.value);
+                    setNeedsAdminFallback(false);
+                  }}
                   placeholder="Username, email, or phone number"
                   className="w-full rounded-xl bg-white/5 border border-white/15 px-4 py-3 text-sm text-white placeholder:text-zinc-400 focus:outline-none focus:border-[var(--tc-accent)]"
                   autoComplete="username"
@@ -668,39 +722,50 @@ export function WelcomeScreen() {
                   disabled={busy}
                   className="w-full rounded-full py-3 text-sm font-bold bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] hover:brightness-105 disabled:opacity-60"
                 >
-                  {busy ? 'Sending request...' : 'Request Password Reset'}
+                  {busy ? 'Checking account...' : 'Continue to Security Question'}
                 </button>
+                {needsAdminFallback && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleRequestAdminReset}
+                    className="w-full rounded-full py-2.5 text-xs font-semibold border border-white/20 text-zinc-200 hover:bg-white/10 disabled:opacity-60"
+                  >
+                    Request One-Time Admin Reset Instead
+                  </button>
+                )}
               </form>
             )}
 
-            {/* FORGOT PASSWORD — STEP 2: 6-DIGIT EMAIL CODE */}
+            {/* FORGOT PASSWORD — STEP 2: SECURITY QUESTION */}
             {mode === 'forgot-step2' && (
-              <form onSubmit={handleVerifyResetCode} className="space-y-4 tc-enter-up">
+              <form onSubmit={handleVerifySecurityAnswer} className="space-y-4 tc-enter-up">
                 <div className="rounded-2xl border border-white/10 bg-white/5 p-4 space-y-1.5">
                   <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--tc-accent)]">
                     <KeyRound className="w-3.5 h-3.5" />
-                    Check your email inbox
+                    Your security question
                   </div>
-                  <p className="text-xs text-zinc-300 leading-snug">
-                    Enter the 6-digit reset code sent to <strong className="text-white">{recoveryMaskedEmail}</strong>. It expires in 15 minutes.
+                  <p className="text-sm font-semibold text-white leading-snug">
+                    {recoveryQuestion}
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
-                    6-digit reset code
+                    Your answer
                   </label>
                   <input
                     type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={recoveryCode}
-                    onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    className="w-full rounded-xl bg-white/5 border border-white/15 px-4 py-3 text-center text-lg font-mono tracking-[0.4em] text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--tc-accent)]"
-                    autoComplete="one-time-code"
+                    value={recoveryAnswer}
+                    onChange={(e) => setRecoveryAnswer(e.target.value)}
+                    placeholder="Type your saved answer"
+                    className="w-full rounded-xl bg-white/5 border border-white/15 px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[var(--tc-accent)]"
+                    autoFocus
                     required
                   />
+                  <p className="text-[11px] text-zinc-500 mt-1.5">
+                    Answers are not case-sensitive.
+                  </p>
                 </div>
 
                 <button
@@ -708,7 +773,7 @@ export function WelcomeScreen() {
                   disabled={busy}
                   className="w-full rounded-full py-3 text-sm font-bold bg-[var(--tc-accent)] text-[var(--tc-accent-ink)] hover:brightness-105 disabled:opacity-60"
                 >
-                  {busy ? 'Verifying...' : 'Verify Code'}
+                  {busy ? 'Verifying...' : 'Verify Answer'}
                 </button>
               </form>
             )}
@@ -779,10 +844,10 @@ export function WelcomeScreen() {
               <div className="space-y-4 tc-enter-up">
                 <div className="rounded-2xl border border-[var(--tc-accent)]/40 bg-[var(--tc-accent-soft)] p-5 text-center space-y-2">
                   <CheckCircle2 className="w-9 h-9 text-[var(--tc-accent)] mx-auto" />
-                  <h3 className="font-display font-bold text-base text-white">Reset request sent!</h3>
+                  <h3 className="font-display font-bold text-base text-white">Done!</h3>
                   <p className="text-xs text-zinc-300 leading-relaxed">
                     {info ||
-                      'Your request has been saved for the TeenConnect admin team. Contact an admin to receive a temporary password — no email was sent.'}
+                      'Your password has been updated. You can now log in with your new password.'}
                   </p>
                 </div>
                 <button
@@ -962,10 +1027,36 @@ export function WelcomeScreen() {
                 <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 space-y-2 pt-2.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-zinc-300">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[var(--tc-accent)]" />
-                    Password recovery uses your verified email address
+                    Self-service password recovery (no email needed)
                   </div>
-                  <p className="text-[11px] text-zinc-400 leading-snug">
-                    Make sure your email above is one you can access — reset codes are sent there.
+                  <select
+                    value={securityQuestion}
+                    onChange={(e) => {
+                      setSecurityQuestion(e.target.value);
+                      setFieldErrors((p) => ({ ...p, securityQuestion: '' }));
+                    }}
+                    className="w-full rounded-xl bg-[#181d16] border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-[var(--tc-accent)]"
+                    required
+                  >
+                    {SECURITY_QUESTIONS.map((q) => (
+                      <option key={q} value={q}>
+                        {q}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={securityAnswer}
+                    onChange={(e) => {
+                      setSecurityAnswer(e.target.value);
+                      setFieldErrors((p) => ({ ...p, securityAnswer: '' }));
+                    }}
+                    placeholder="Your secret answer (remember this!) *"
+                    className={inputClass('securityAnswer')}
+                    required
+                  />
+                  <p className="text-[10px] text-zinc-400 leading-snug">
+                    Stored securely (hashed). Used if you ever forget your password — no admin or email required.
                   </p>
                 </div>
 

@@ -1039,6 +1039,25 @@ export function AdminPage() {
               </div>
             </div>
 
+            {isSuperAdmin && (
+              <div className="pt-2 border-t border-[var(--tc-border)] space-y-1.5">
+                <label className="block text-[11px] font-bold text-[var(--tc-muted)]">
+                  Account Role
+                </label>
+                <select
+                  value={selectedUser.role || 'member'}
+                  onChange={(e) => updateUser(selectedUser.uid, { role: e.target.value as UserProfile['role'] })}
+                  className="tc-input w-full px-3 py-2 text-xs font-semibold"
+                >
+                  <option value="member">Member</option>
+                  <option value="support">Support</option>
+                  <option value="moderator">Moderator</option>
+                  <option value="admin">Admin</option>
+                  <option value="super_admin">Super Admin</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--tc-border)]">
               <button
                 onClick={() => updateUser(selectedUser.uid, { isVerified: !selectedUser.isVerified })}
